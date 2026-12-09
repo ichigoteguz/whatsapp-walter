@@ -183,3 +183,47 @@ assert.equal(denial.failure_reason,undefined);
 assert.equal(denial.failed_step,'chat_not_allowed');
 assert.equal(denial.read_receipt_possible,false);
 console.log('Passed separate target routing, encrypted chat selection, cross-chat binding, and denied-scope reporting.');
+
+const extended={...scoped,WALTER_VOICE_WORKFLOWS:'1'};
+const voiceAsk=(name,args)=>liveCall(scopedReq,extended,'request_walter_'+name,{chat:'Fixture A',allow_read_receipt:true,...args});
+const exRoute=(route,body={})=>liveRoute(api(route,body),extended);
+const exGet=id=>liveCall(scopedReq,extended,'get_walter_live_note',{job_id:id});
+for(const n of [0,21,2.5,'3',undefined])assert((await voiceAsk('voice_batch',{note_count:n})).isError);
+assert((await voiceAsk('reply_target',{allow_read_receipt:false})).isError);
+const lookup=(await voiceAsk('reply_target',{})).structuredContent;
+const targetClaim=await (await exRoute('claim')).json();
+assert.equal(targetClaim.selection,'latest_voice_target');
+assert.equal((await voiceAsk('voice_batch',{note_count:4})).structuredContent.state,'busy');
+const targetProof={...targetClaim,verified:true,message_id:mid('a'),sent_at:'9:47 PM',reply_reference_available:true};
+assert.equal((await exRoute('complete',{...targetProof,transcript:'Unexpected transcript'})).status,400);
+assert.equal((await exRoute('complete',targetProof)).status,200);
+const ref=(await exGet(lookup.job_id)).structuredContent;
+assert.equal(ref.source.message_id,mid('a'));
+assert.equal(ref.source.sent_at,'9:47 PM');
+assert.equal(ref.source.reply_reference_available,true);
+assert.equal(ref.transcript,undefined);
+const countJob=(await voiceAsk('voice_batch',{note_count:4})).structuredContent;
+const countClaim=await (await exRoute('claim')).json();
+assert.equal(countClaim.selection,'latest_voice_batch');
+assert.equal(countClaim.note_count,4);
+const fixture={
+ ...countClaim,verified:true,notes:[
+  {position:1,message_id:mid('a'),state:'transcribed',transcript:'Fixture one',sent_at:'9:00 AM'},
+  {position:2,message_id:mid('b'),state:'download_failed',transcript:'Must not leak'},
+  {position:3,message_id:mid('c'),state:'transcribed',transcript:'Fixture three',sent_at:'10:00 AM'}
+ ],context:[
+  {after_note_position:1,direction:'outgoing',text:'Fixture outbound',sent_at:'9:15 AM'},
+  {after_note_position:2,direction:'unknown',text:'Fixture text with no direction marker',sent_at:'9:45 AM'}
+ ]};
+assert.equal((await exRoute('complete',{...fixture,context:fixture.context.slice().reverse()})).status,400);
+assert.equal((await exRoute('complete',{...fixture,context:[{...fixture.context[0],after_note_position:3}]})).status,400);
+assert.equal((await exRoute('complete',fixture)).status,200);
+const batchResult=(await exGet(countJob.job_id)).structuredContent;
+assert.equal(batchResult.requested_count,4);
+assert.equal(batchResult.found_count,3);
+assert.equal(batchResult.partial,true);
+assert.equal(batchResult.notes[1].transcript,undefined);
+assert.deepEqual(batchResult.context,fixture.context);
+assert.equal(batchResult.notes[0].sent_at,'9:00 AM');
+assert.equal(batchResult.debug,undefined);
+console.log('Passed metadata-only reply targeting, bounded batch size, sent times, chronological context, and partial batches.');

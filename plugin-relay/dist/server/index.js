@@ -16,7 +16,7 @@ export default {async fetch(request,env) {
   const {method,id,params}=req||{};
   const reply=result=>Response.json({jsonrpc:'2.0',id:id??null,result},{headers:{'cache-control':'no-store'}});
   if(method==='server/discover') return reply({supportedVersions:['2026-07-28'],capabilities:{tools:{},...(probe.length?{resources:{}}:{})}});
-  if(method==='initialize') return reply({protocolVersion:params?.protocolVersion||'2025-03-26',capabilities:{tools:{},...(probe.length?{resources:{}}:{})},serverInfo:{name:'whatsapp-walter',version:'1.0.0'}});
+  if(method==='initialize') return reply({protocolVersion:params?.protocolVersion||'2025-03-26',capabilities:{tools:{},...(probe.length?{resources:{}}:{})},serverInfo:{name:'whatsapp-walter',version:'1.0.0'},...(env.WALTER_DAILY==='1'&&env.WALTER_VOICE_WORKFLOWS==='1'?{instructions:'Draft requests do not authorize transcription, preparation for sending, or sending. Only transcribe when requested, using request_walter_voice_batch even for one or two notes. To quote a latest incoming voice note without a verified reply reference, use request_walter_reply_target; never download audio for this. Wait for exact approval before any send. Preserve WhatsApp sent times when present and report limitations without guessing.'}:{})});
   if(probe.length&&method==='resources/list')return reply({resources:confirmationProbeResources});
   if(probe.length&&method==='resources/read'){const view=readConfirmationProbeResource(params,env);if(view)return reply(view);}
   if(method==='tools/call'&&probe.some(t=>t.name===params?.name))return reply(await confirmationProbeCall(request,env,params.name,params.arguments));

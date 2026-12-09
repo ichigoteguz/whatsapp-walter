@@ -49,6 +49,28 @@ class TestChatScope(unittest.TestCase):
         with self.assertRaises(ValueError):
             daily.unpack(json.dumps(dict(relay_url='https://example.invalid',worker='a'*64,chat='Legacy',agent_key='a'*48)))
 
+    def test_explicit_voice_modes_and_reply_scope(self):
+        raw=base64.b64encode(b'{"verified":true}')
+        with patch('daily.can_read',return_value=True), patch('daily.writes.request') as scope, patch(
+                'daily.subprocess.run',return_value=SimpleNamespace(stdout=b'PAYLOAD:'+raw)) as launch:
+            scope.return_value={'connector_write_only':True,'ops':['reply'],'chats':['Chat B']}
+            out,paired=daily.process(self.job()|{'selection':'latest_voice_target'},None,'read',True,'reply')
+            self.assertEqual(out['selection'],'latest_voice_target')
+            self.assertEqual(launch.call_args.args[0][-1],'--target')
+            self.assertEqual(launch.call_args.kwargs['env']['WALTER_REGISTER_REPLY_ITEMS'],'0')
+            self.assertFalse(paired)
+            scope.return_value={'connector_write_only':True,'ops':['reply'],'chats':['Chat A']}
+            out,paired=daily.process(self.job()|{'selection':'latest_voice_batch','note_count':20},None,'read',True,'reply')
+            self.assertEqual(out['note_count'],20)
+            self.assertEqual(launch.call_args.args[0][-2:],['--batch','20'])
+            self.assertEqual(launch.call_args.kwargs['env']['WALTER_REGISTER_REPLY_ITEMS'],'1')
+            self.assertFalse(paired)
+            for invalid in (False,0,21,'2',None):
+                with self.assertRaisesRegex(ValueError,'selection'):
+                    daily.process(self.job()|{'selection':'latest_voice_batch','note_count':invalid},None,'read')
+            with self.assertRaisesRegex(ValueError,'selection'):
+                daily.process(self.job()|{'selection':'latest_voice_target','note_count':2},None,'read')
+
     @staticmethod
     def job():
         return dict(target=daily.SCOPED_TARGET,job_id='a'*8+'-aaaa'*3+'-'+'a'*12,claim='b'*8+'-bbbb'*3+'-'+'b'*12,chat='Chat A')

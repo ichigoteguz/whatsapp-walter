@@ -3,6 +3,7 @@ Only the bridge container and the desktop user's helper may access this director
 No listening socket, browser debugging port, profile copy, or agent-facing API.
 """
 import json
+import hashlib
 import os
 import re
 import shutil
@@ -16,7 +17,7 @@ AUDIO_EXTS = {'.ogg', '.opus', '.mp3', '.m4a', '.wav', '.webm', '.aac'}
 MAX_AUDIO = 25 * 1024 * 1024
 MAX_JSON = 2 * 1024 * 1024
 OPS = {'status': 0, 'has_unread': 1, 'select_chat': 1, 'require_chat': 1,
-       'rows': 1, 'inspect_voice': 1, 'pilot_window': 1, 'voice_probe': 2, 'latest_voice_id': 1, 'voice': 2, 'latest_incoming_voice': 1, 'voice_pair': 3, 'sidebar_diagnostic': 1, 'sidebar_layout': 0, 'dismiss_sidebar_intro': 0, 'sidebar_intro_state': 0, 'catalog': 2, 'recent': 2, 'media': 3, 'send': 3}
+       'rows': 1, 'inspect_voice': 1, 'pilot_window': 1, 'voice_probe': 2, 'latest_voice_id': 1, 'voice': 2, 'latest_incoming_voice': 1, 'voice_pair': 3, 'latest_voice_target': 2, 'latest_voice_batch': 3, 'sidebar_diagnostic': 1, 'sidebar_layout': 0, 'dismiss_sidebar_intro': 0, 'sidebar_intro_state': 0, 'catalog': 2, 'recent': 2, 'media': 3, 'send': 3}
 PUBLIC_ERRORS = {
     'WhatsApp search could not open the verified pilot chat',
     *('Selected chat header could not be verified:'+reason for reason in (
@@ -156,18 +157,61 @@ class HostBrowser:
         finally:
             src.unlink(missing_ok=True)
 
+    def latest_voice_target(self,name,canonical):
+        x=self._call('latest_voice_target',name,canonical)
+        if not isinstance(x,dict) or not self._voice_identity(x,canonical):
+            raise UIError('Voice message identity could not be verified')
+        return {k:x[k] for k in ('message_id','source_id')}|self._sent_at(x)
+
+    @staticmethod
+    def _sent_at(x):
+        stamp=x.get('sent_at')
+        return {'sent_at':stamp} if isinstance(stamp,str) and 0<len(stamp)<=120 and stamp.isprintable() else {}
+
+    @staticmethod
+    def _voice_identity(x,canonical):
+        source=x.get('source_id')
+        return (isinstance(source,str) and re.fullmatch(r'[\w@.:+\-]{1,300}',source,re.ASCII) and
+                x.get('message_id')=='walter-msg:'+hashlib.sha256((canonical+'\0'+source).encode()).hexdigest())
+
     def voice_pair(self, name, anchor, where, canonical):
         ident=uuid.uuid4().hex
         slots=self._ask(ident,'voice_pair',(name,anchor,canonical),48)
-        if (not isinstance(slots,list) or len(slots)!=2 or any(
+        return self._voice_slots(ident,slots,where,2,2)
+
+    def latest_voice_batch(self,name,count,where,canonical):
+        if type(count) is not int or not 1<=count<=20:
+            raise UIError('Invalid message count')
+        ident=uuid.uuid4().hex
+        x=self._ask(ident,'latest_voice_batch',(name,str(count),canonical),112)
+        if (not isinstance(x,dict) or not isinstance(x.get('slots'),list) or
+                any(not isinstance(slot,dict) or not self._voice_identity(slot,canonical) for slot in x['slots']) or
+                not isinstance(x.get('context'),list) or len(x['context'])>200 or
+                type(x.get('context_truncated')) is not bool):
+            raise UIError('Invalid local audio response')
+        context=[]
+        last=1
+        for entry in x['context']:
+            if (not isinstance(entry,dict) or type(entry.get('after_note_position')) is not int or
+                    not last<=entry['after_note_position']<len(x['slots']) or
+                    entry.get('direction') not in ('incoming','outgoing','unknown') or
+                    not isinstance(entry.get('text'),str) or not entry['text'].strip() or len(entry['text'])>4000):
+                raise UIError('Invalid local audio response')
+            last=entry['after_note_position']
+            context.append({k:entry[k] for k in ('after_note_position','direction','text')}|self._sent_at(entry))
+        slots=self._voice_slots(ident,x['slots'],where,1,count)
+        return {'slots':slots,'context':context,'context_truncated':x['context_truncated']}
+
+    def _voice_slots(self,ident,slots,where,minimum,maximum):
+        if (not isinstance(slots,list) or not minimum<=len(slots)<=maximum or any(
                 not isinstance(x,dict) or not re.fullmatch(r'walter-msg:[a-f0-9]{64}',str(x.get('message_id',''))) or
                 (x.get('ext') is not None and x.get('ext') not in AUDIO_EXTS) for x in slots)
-                or slots[0]['message_id']==slots[1]['message_id']):
+                or len({x['message_id'] for x in slots})!=len(slots)):
             raise UIError('Invalid local audio response')
         result=[]
         for i,x in enumerate(slots):
             ext=x.get('ext')
-            item={'message_id':x['message_id'],'path':None}
+            item={'message_id':x['message_id'],'path':None}|self._sent_at(x)
             source=x.get('source_id')
             if isinstance(source,str) and re.fullmatch(r'[\w@.:+\-]{1,300}',source,re.ASCII):
                 item['source_id']=source
@@ -230,11 +274,11 @@ def serve_one(root, browser, *, allowed_ops=None):
             if (op not in OPS or (allowed_ops is not None and op not in allowed_ops)
                     or not isinstance(args, list) or len(args) != OPS[op]
                     or type(deadline) not in (int, float)
-                    or not 0 < deadline-time.time() <= (50 if op=='voice_pair' else 34)
+                    or not 0 < deadline-time.time() <= (114 if op=='latest_voice_batch' else 50 if op=='voice_pair' else 34)
                     or any(x is not None and (type(x) is not str or not (0 if op=='catalog' else 1) <= len(x) <= 8000)
                            for x in args)):
                 raise UIError('Invalid or expired local browser request')
-            active = op in ('catalog','recent','media','send','latest_incoming_voice','voice_pair','sidebar_diagnostic','sidebar_layout','dismiss_sidebar_intro','sidebar_intro_state')
+            active = op in ('catalog','recent','media','send','latest_incoming_voice','voice_pair','latest_voice_target','latest_voice_batch','sidebar_diagnostic','sidebar_layout','dismiss_sidebar_intro','sidebar_intro_state')
             if active:
                 browser.prepare_action()
             elif op != 'status' and browser.status() != 'linked':
@@ -259,6 +303,11 @@ def serve_one(root, browser, *, allowed_ops=None):
             elif op == 'latest_incoming_voice':
                 source,dst = browser.latest_incoming_voice(args[0],root / f'media-{ident}')
                 value={'source':source,'ext':dst.suffix}
+            elif op == 'latest_voice_batch':
+                name,count,canonical=args
+                if not isinstance(count,str) or not count.isascii() or not count.isdigit() or not 1<=int(count)<=20:
+                    raise UIError('Invalid message count')
+                value=browser.latest_voice_batch(name,int(count),root / f'pair-{ident}',canonical)
             elif op == 'voice_pair':
                 value=browser.voice_pair(args[0],args[1],root / f'pair-{ident}',args[2])
             elif op == 'voice':
@@ -285,7 +334,7 @@ def serve_one(root, browser, *, allowed_ops=None):
 
 
 def prune(root):
-    pattern = r'(?:req|res|work)-[0-9a-f]{32}\.json(?:\.tmp)?|(?:(?:voice|media)-[0-9a-f]{32}|pair-[0-9a-f]{32}-[01])\.[a-z0-9]+'
+    pattern = r'(?:req|res|work)-[0-9a-f]{32}\.json(?:\.tmp)?|(?:(?:voice|media)-[0-9a-f]{32}|pair-[0-9a-f]{32}-(?:[0-9]|1[0-9]))\.[a-z0-9]+'
     cutoff = time.time()-120
     for p in root.iterdir():
         try:

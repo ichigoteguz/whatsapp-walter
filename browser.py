@@ -838,14 +838,7 @@ class Browser:
                 break
         return rows
 
-    def voice_pair(self, name, anchor, where, canonical=None):
-        canonical=canonical or name
-        def normalized(s):
-            return ''.join(c for c in unicodedata.normalize('NFD',s.casefold()) if not unicodedata.combining(c))
-        if normalized(name)!=normalized(canonical):
-            raise UIError('Voice message identity could not be verified')
-        if anchor is not None and not re.fullmatch(r'[a-f0-9]{64}',anchor):
-            raise UIError('Invalid voice anchor')
+    def open_voice_chat(self, name):
         try:
             self.select_chat(name)
         except UIError as exc:
@@ -859,6 +852,126 @@ class Browser:
             if not recovered:
                 raise UIError('WhatsApp search could not open the verified pilot chat') from None
         self.require_chat(name)
+
+    def latest_voice_selection(self, name, count, canonical):
+        def normalized(value):
+            return ''.join(c for c in unicodedata.normalize('NFD',value.casefold()) if not unicodedata.combining(c))
+        if type(count) is not int or not 1 <= count <= 20 or normalized(name)!=normalized(canonical):
+            raise UIError('Voice message identity could not be verified')
+        self.open_voice_chat(name)
+        rows=self.latest_pilot_window(name)
+        latest=[r['id'] for r in rows]
+        if latest and sum(bool(r.get('voice')) for r in rows)<count:
+            until=time.monotonic()+7
+            for _ in range(9):
+                if time.monotonic()>=until or not self.load_older_pilot_rows(name):
+                    break
+                candidate=self.pilot_window(name)
+                ids=[r['id'] for r in candidate]
+                # Never fill a gap with newly scrolled rows that do not
+                # preserve the whole previously verified window.
+                if ids[-len(latest):]!=latest:
+                    break
+                rows=candidate
+                latest=ids
+                if sum(bool(r.get('voice')) for r in rows)>=count:
+                    break
+        notes=[r['id'] for r in rows if r.get('voice')][-count:]
+        if not notes:
+            raise UIError('No incoming voice notes loaded')
+        if len(set(notes))!=len(notes) or any(latest.count(source)!=1 for source in notes):
+            raise UIError('Voice message identity could not be verified')
+        return rows,notes
+
+    def voice_selection_details(self,name,notes,include_context=False):
+        self.require_chat(name)
+        details=self.page.locator('#main').evaluate(r"""(root,{notes,include_context})=>{
+          const rows=[...root.querySelectorAll('[data-id]')].filter(el=>!el.parentElement.closest('[data-id]'));
+          const rowid=row=>row.getAttribute('data-id');
+          if(notes.some(n=>rows.filter(r=>rowid(r)===n).length!==1)) return null;
+          const idx=notes.map(n=>rows.findIndex(r=>rowid(r)===n));
+          if(idx.some((x,i)=>i>0&&idx[i-1]>=x)) return null;
+          const excluded='[data-testid*="quoted" i],[data-testid*="reply-preview" i]';
+          const present=e=>e.getClientRects().length&&!e.closest(excluded);
+          const clock=/(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\s*[AP]M)?/i;
+          const clockOnly=new RegExp('^'+clock.source+'$','i');
+          const date=/\d{1,4}[./-]\d{1,2}[./-]\d{1,4}/;
+          const dateTime=new RegExp('^(?:'+clock.source+'\\s*,\\s*'+date.source+'|'+date.source+'\\s*,?\\s*'+clock.source+')$','i');
+          function time(row){
+            const values=[...row.querySelectorAll('[data-pre-plain-text]')];
+            if(row.hasAttribute('data-pre-plain-text')) values.unshift(row);
+            const exact=new Set();
+            for(const e of values.filter(present)){
+              const match=/^\[([^\]\r\n]{1,120})\]/.exec(e.getAttribute('data-pre-plain-text')||'');
+              const shown=match?.[1].trim();
+              if(shown&&dateTime.test(shown)) exact.add(shown);
+            }
+            if(exact.size>1) return undefined;
+            if(exact.size===1) return [...exact][0];
+            for(const e of row.querySelectorAll('[data-testid="msg-meta"] span,[data-testid="msg-time"],[data-testid="msg-meta"] time')){
+              const text=e.innerText?.trim();
+              if(present(e)&&text&&clockOnly.test(text)) exact.add(text);
+            }
+            return exact.size===1?[...exact][0]:undefined;
+          }
+          const timestamps=idx.map(i=>time(rows[i])||null);
+          const context=[];
+          let context_truncated=false, text_size=0;
+          if(include_context) for(let slot=0;slot<idx.length-1;slot++){
+            for(const row of rows.slice(idx[slot]+1,idx[slot+1])){
+              const controls=[...row.querySelectorAll('audio,video,[aria-label*="voice message" i],[data-icon="ptt"],[data-icon*="audio-play"],[data-testid*="media-caption" i]')];
+              if(controls.some(present)) continue;
+              const parts=[...row.querySelectorAll('.selectable-text,[data-testid="selectable-text"]')].filter(e=>
+                present(e)&&!e.parentElement.closest('.selectable-text,[data-testid="selectable-text"]'));
+              const text=parts.map(e=>e.innerText).join('\n').trim();
+              if(!text) continue;
+              const id=rowid(row)||'';
+              const marker=s=>[...row.querySelectorAll(s)].some(present);
+              const own=id.startsWith('true_')||row.matches('.message-out')||marker('.message-out,[data-icon="tail-out"]');
+              const incoming=id.startsWith('false_')||row.matches('.message-in')||marker('.message-in,[data-icon="tail-in"]');
+              if(context.length>=200||text.length>4000||text_size+text.length>10000){
+                context_truncated=true;
+                continue;
+              }
+              text_size+=text.length;
+              const sent_at=time(row);
+              context.push({after_note_position:slot+1,text,direction:own===incoming?'unknown':own?'outgoing':'incoming',
+                ...(sent_at?{sent_at}:{})});
+            }
+          }
+          return {timestamps,context,context_truncated};
+        }""",{'notes':notes,'include_context':include_context})
+        self.require_chat(name)
+        if details is None:
+            raise UIError('Voice message identity could not be verified')
+        return details
+
+    def latest_voice_target(self,name,canonical):
+        _,notes=self.latest_voice_selection(name,1,canonical)
+        source=notes[0]
+        self.message(source)
+        details=self.voice_selection_details(name,notes)
+        return {'source_id':source,'message_id':'walter-msg:'+hashlib.sha256((canonical+'\0'+source).encode()).hexdigest(),
+                **({'sent_at':details['timestamps'][0]} if details['timestamps'][0] else {})}
+
+    def latest_voice_batch(self,name,count,where,canonical):
+        rows,notes=self.latest_voice_selection(name,count,canonical)
+        details=self.voice_selection_details(name,notes,include_context=True)
+        slots=self.download_pilot_slots(name,canonical,notes,where,deadline=time.monotonic()+72)
+        for slot,stamp in zip(slots,details['timestamps']):
+            if stamp:
+                slot['sent_at']=stamp
+        return {'slots':slots,'context':details['context'],'context_truncated':details['context_truncated']}
+
+    def voice_pair(self, name, anchor, where, canonical=None):
+        canonical=canonical or name
+        def normalized(s):
+            return ''.join(c for c in unicodedata.normalize('NFD',s.casefold()) if not unicodedata.combining(c))
+        if normalized(name)!=normalized(canonical):
+            raise UIError('Voice message identity could not be verified')
+        if anchor is not None and not re.fullmatch(r'[a-f0-9]{64}',anchor):
+            raise UIError('Invalid voice anchor')
+        self.open_voice_chat(name)
         if anchor is None:
             rows=self.latest_pilot_window(name)
         else:
@@ -925,9 +1038,16 @@ class Browser:
         if len(notes)!=2 or len(set(notes))!=2 or any(
                 sum(r.get('id')==source for r in rows)!=1 for source in notes):
             raise UIError('Exactly two new incoming voice notes were not verified')
+        return self.download_pilot_slots(name, canonical, notes, where)
+
+    def download_pilot_slots(self,name,canonical,notes,where,deadline=None):
         result=[]
         for i,source in enumerate(notes):
             item={'message_id':'walter-msg:'+hashlib.sha256((canonical+'\0'+source).encode()).hexdigest(), 'ext':None,'source_id':source}
+            if deadline is not None and time.monotonic()>=deadline:
+                item['failure_reason']='download_unknown'
+                result.append(item)
+                continue
             self.require_chat(name)
             try:
                 slot=where.with_name(where.name+'-'+str(i))

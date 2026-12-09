@@ -87,11 +87,21 @@ def report_connector(chat,agent_key,write_keys=None,enabled=None):
     p.write_text(json.dumps(v),encoding='utf-8')
     p.replace(ROOT/'connector.json')
 
-def process(job,chat,agent_key=None,register_reply_items=False):
+def can_register_reply(chat,reply_key):
+    if not reply_key or not exact_chat(chat):
+        return False
+    try:
+        conf=writes.request('/v1/chats',reply_key)
+        return (conf.get('connector_write_only') is True and 'reply' in conf.get('ops',[]) and
+                isinstance(conf.get('chats'),list) and chat in conf['chats'])
+    except Exception:
+        return False
+
+def process(job,chat,agent_key=None,register_reply_items=False,reply_key=None):
     expected=SCOPED_TARGET if agent_key else TARGET
     if job.get('target')!=expected or not all(isinstance(job.get(k),str) and UUID.fullmatch(job[k]) for k in ('job_id','claim')):
         raise ValueError('invalid_claim')
-    envelope={k:job[k] for k in ('job_id','claim','target','after_message_id','selection') if k in job}
+    envelope={k:job[k] for k in ('job_id','claim','target','after_message_id','selection','note_count') if k in job}
     if agent_key:
         chat=job.get('chat')
         if not can_read(chat,agent_key):
@@ -99,12 +109,21 @@ def process(job,chat,agent_key=None,register_reply_items=False):
     elif 'chat' in job:
         raise ValueError('invalid_single_chat_claim')
     anchor=job.get('after_message_id'); mode=job.get('selection')
-    if mode not in (None,'latest_two') or (anchor is not None and (mode is not None or not isinstance(anchor,str) or not MID.fullmatch(anchor))):
+    count=job.get('note_count')
+    batch=mode=='latest_voice_batch'
+    if (mode not in (None,'latest_two','latest_voice_target','latest_voice_batch') or
+            (anchor is not None and (mode is not None or not isinstance(anchor,str) or not MID.fullmatch(anchor))) or
+            (batch and (type(count) is not int or not 1<=count<=20)) or
+            (not batch and 'note_count' in job)):
         raise ValueError('invalid_selection')
-    pair=bool(anchor or mode)
-    args=[sys.executable,str(Path(__file__).with_name('notes.py')),anchor or ('--latest' if pair else '--single')]
+    pair=bool(anchor or mode=='latest_two')
+    selected=([anchor or '--latest'] if pair else ['--batch',str(count)] if batch else
+              ['--target'] if mode=='latest_voice_target' else ['--single'])
+    args=[sys.executable,str(Path(__file__).with_name('notes.py')),*selected]
     try:
-        proc=subprocess.run(args,env={**os.environ,'WALTER_CHAT_NAME':chat,'WALTER_REGISTER_REPLY_ITEMS':'1' if register_reply_items else '0'},capture_output=True,timeout=178,check=True)
+        allow_reply=register_reply_items and can_register_reply(chat,reply_key)
+        proc=subprocess.run(args,env={**os.environ,'WALTER_CHAT_NAME':chat,'WALTER_REGISTER_REPLY_ITEMS':'1' if allow_reply else '0'},
+                            capture_output=True,timeout=245 if batch else 178,check=True)
         lines=[s[8:] for s in proc.stdout.splitlines() if s.startswith(b'PAYLOAD:')]
         if len(lines)!=1: raise ValueError('output')
         payload=json.loads(base64.b64decode(lines[0],validate=True))
@@ -162,11 +181,20 @@ def loop(base,headers,chat,agent_key=None,write_keys=None):
                 time.sleep(4); continue
             j=job.get('job_id')
             mark('working',job_id=j if isinstance(j,str) and UUID.fullmatch(j) else None)
-            payload,pair=process(job,chat,agent_key,register_reply_items=bool(write_keys and write_keys.get('reply')))
+            payload,pair=process(job,chat,agent_key,register_reply_items=bool(write_keys and write_keys.get('reply')),
+                                 reply_key=write_keys.get('reply') if write_keys else None)
             done=request(opener,base,headers,'complete',payload)
             if done.get('accepted') is not True: raise ValueError('completion')
             if done.get('stage')=='ready':
-                step='pair_partial' if pair and any(n.get('state')!='transcribed' for n in payload.get('notes',[])) else 'pair_complete' if pair else 'single_complete'
+                mode=payload.get('selection')
+                if mode=='latest_voice_batch':
+                    notes=payload.get('notes',[])
+                    partial=len(notes)!=payload['note_count'] or any(n.get('state')!='transcribed' for n in notes) or payload.get('context_truncated') is True
+                    step='batch_partial' if partial else 'batch_complete'
+                elif mode=='latest_voice_target':
+                    step='target_verified'
+                else:
+                    step='pair_partial' if pair and any(n.get('state')!='transcribed' for n in payload.get('notes',[])) else 'pair_complete' if pair else 'single_complete'
                 mark('ready',step,j)
             else:
                 reason=payload.get('failure_reason','')

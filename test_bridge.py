@@ -510,6 +510,64 @@ class WhatsAppUIFixture(unittest.TestCase):
             finally:
                 chrome.close()
 
+class ExplicitVoiceSelection(unittest.TestCase):
+    def test_target_has_no_download_and_partial_batch_keeps_newest_order(self):
+        from browser import Browser
+        with tempfile.TemporaryDirectory() as d:
+            b=Browser(Path(d))
+            newest=[{'id':'t','voice':False},{'id':'c','voice':True}]
+            older=[{'id':'a','voice':True},{'id':'b','voice':True}]+newest
+            b.open_voice_chat=Mock()
+            b.latest_pilot_window=Mock(return_value=newest)
+            b.load_older_pilot_rows=Mock(side_effect=[True,False])
+            b.pilot_window=Mock(return_value=older)
+            b.message=Mock()
+            b.voice=Mock()
+            b.voice_selection_details=Mock(return_value={'timestamps':['9:34 AM']})
+            target=b.latest_voice_target('Fixture','Fixture')
+            self.assertEqual(target['source_id'],'c')
+            self.assertEqual(target['sent_at'],'9:34 AM')
+            b.voice.assert_not_called()
+            b.load_older_pilot_rows.assert_not_called()
+            b.voice_selection_details.assert_called_once_with('Fixture',['c'])
+            self.assertEqual(b.latest_voice_selection('Fixture',5,'Fixture')[1],['a','b','c'])
+            b.load_older_pilot_rows=Mock(return_value=True)
+            b.pilot_window=Mock(return_value=older[:-2]+newest[1:])
+            self.assertEqual(b.latest_voice_selection('Fixture',3,'Fixture')[1],['c'])
+
+    def test_extracts_only_intervening_text_and_original_display_timestamps(self):
+        from browser import Browser,UIError
+        from playwright.sync_api import sync_playwright
+        with tempfile.TemporaryDirectory() as d,sync_playwright() as pw:
+            chromium=pw.chromium.launch(headless=True)
+            try:
+                b=Browser(Path(d))
+                b.page=chromium.new_page()
+                b.page.set_content("""<div id=main><header>Fixture</header>
+                    <div data-id=false_before><span class=selectable-text>Exclude before</span></div>
+                    <div data-id=false_1 data-pre-plain-text='[9:31 AM, 12/9/2026] Test Person:'><button aria-label='Play voice message'>Play</button></div>
+                    <div data-id=true_t1 data-pre-plain-text='[9:32, 12/9/2026] Test Sender:'><span class=selectable-text>First text</span>
+                      <div data-testid=quoted-message><span class=selectable-text>Do not include quote</span></div></div>
+                    <div data-id=false_t2><span class=selectable-text>Second text</span><span data-testid=msg-time>9:33</span></div>
+                    <div data-id=Opaque0003><span class=selectable-text>Grouped text</span></div>
+                    <div data-id=false_2><button aria-label='Download voice message'>Download</button><div data-testid=msg-meta><span>9:34 AM</span></div></div>
+                    <div data-id=false_after><span class=selectable-text>Exclude after</span></div></div>""")
+                one=b.voice_selection_details('Fixture',['false_2'])
+                self.assertEqual(one,{'timestamps':['9:34 AM'],'context':[],'context_truncated':False})
+                both=b.voice_selection_details('Fixture',['false_1','false_2'],True)
+                self.assertEqual(both['timestamps'],['9:31 AM, 12/9/2026','9:34 AM'])
+                self.assertEqual(both['context'],[
+                    {'after_note_position':1,'text':'First text','direction':'outgoing','sent_at':'9:32, 12/9/2026'},
+                    {'after_note_position':1,'text':'Second text','direction':'incoming','sent_at':'9:33'},
+                    {'after_note_position':1,'text':'Grouped text','direction':'unknown'}])
+                self.assertFalse(both['context_truncated'])
+                b.page.locator('[data-id=false_t2] .selectable-text').evaluate("(el)=>el.textContent='x'.repeat(4001)")
+                self.assertTrue(b.voice_selection_details('Fixture',['false_1','false_2'],True)['context_truncated'])
+                with self.assertRaisesRegex(UIError,'identity'):
+                    b.voice_selection_details('Fixture',['false_2','false_1'],True)
+            finally:
+                chromium.close()
+
 class SidebarCatalog(unittest.TestCase):
     def test_preview_exclusion_order_and_exact_name_beyond_initial_list(self):
         from browser import Browser, UIError
