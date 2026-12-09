@@ -1,5 +1,7 @@
 # WhatsApp Walter
 
+**Self-hosted WhatsApp voice-note transcription and AI bridging**
+
 *Another 20-minute voice note has hit the inbox.*
 
 Walter connects an AI to **your own WhatsApp Web session**. Ask for recent texts or voice-note transcripts when you need them. Walter does not watch your inbox. Sending is off unless you set it up.
