@@ -90,3 +90,20 @@ If the bridge's reply to a submission is lost, the worker checks the existing
 request by ID rather than submitting it again. If delivery is still unknown,
 check WhatsApp before making a new request. Walter never automatically resends
 an uncertain message.
+
+### Windows worker watchdog
+
+For a Windows host with Docker and an existing scheduled connector worker,
+run `scripts/walter-recovery-watchdog.ps1` from Task Scheduler once a minute
+under the same Windows account. Pass `-Container` and `-WorkerTask` if they
+differ from the script defaults. Configure the task to ignore overlapping runs.
+The host needs PowerShell 7 and an accessible Docker engine.
+
+The watchdog starts a stopped bridge or an idle/stopped connector worker. After
+repeated unhealthy checks it can restart the same bridge, but only when it can
+confirm no pending dispatch or active connector read. It does not recreate
+the container, touch the browser profile, rotate credentials, or replay any
+request. The script writes a local status summary under the user's application
+data folder; `needs_approval_key` means the protected deployment configuration
+needs repair. A lost WhatsApp link has to be restored through the normal
+linking flow. Pause the watchdog before intentionally taking the bridge offline.
