@@ -66,14 +66,15 @@ const page=(status,title,body,headers={})=>new Response('<!doctype html><html la
 export async function confirmationProbeReview(req,e){
  const url=new URL(req.url),id=url.pathname.slice(probePath.length),d=e.WALTER_QUEUE;
  const unavailable=()=>page(404,'Test link unavailable','<p>This link expired, was used, or isn’t yours.</p>');
- if(!uuid.test(id)||url.search||!d||req.headers.has('authorization')||req.headers.has('oai-sites-authorization'))return unavailable();
+ const trackedGet=req.method==='GET'&&url.searchParams.size===1&&url.searchParams.get('utm_source')==='chatgpt.com';
+ if(!uuid.test(id)||(url.search&&!trackedGet)||!d||req.headers.has('authorization')||req.headers.has('oai-sites-authorization'))return unavailable();
  const who=await owner(req,e);
  if(!who)return unavailable();
  if(req.method==='GET'){
   const exists=await d.prepare('SELECT id FROM walter_confirmation_probe WHERE id=? AND owner=? AND digest=? AND expires>?').bind(id,who,linkProbeMarker,now()).first();
   if(!exists)return unavailable();
   const nonce=randomToken();
-  return page(200,'Review Walter’s test message','<p>This is a simulation. Approving it will not open WhatsApp or send a message.</p><dl><dt>Recipient</dt><dd>Walter Test Inbox</dd><dt>Message</dt><dd>Walter approval test. Nothing will be sent.</dd></dl><form method="post"><input type="hidden" name="csrf" value="'+nonce+'"><button type="submit">Approve test only</button></form><p>To decline, close this page.</p>',{'set-cookie':probeCookie+'='+nonce+'; Max-Age=300; Secure; HttpOnly; SameSite=Strict; Path=/'});
+  return page(200,'Review Walter’s test message','<p>This is a simulation. Approving it will not open WhatsApp or send a message.</p><dl><dt>Recipient</dt><dd>Walter Test Inbox</dd><dt>Message</dt><dd>Walter approval test. Nothing will be sent.</dd></dl><form method="post" action="'+url.pathname+'"><input type="hidden" name="csrf" value="'+nonce+'"><button type="submit">Approve test only</button></form><p>To decline, close this page.</p>',{'set-cookie':probeCookie+'='+nonce+'; Max-Age=300; Secure; HttpOnly; SameSite=Strict; Path=/'});
  }
  if(req.method!=='POST')return page(405,'Method not allowed','',{Allow:'GET, POST'});
  if(req.headers.get('origin')!==url.origin||req.headers.get('sec-fetch-site')!=='same-origin'||req.headers.get('sec-fetch-mode')!=='navigate'||req.headers.get('sec-fetch-user')!=='?1')return page(403,'Open the review link first','<p>Use the approval button on the review page.</p>');

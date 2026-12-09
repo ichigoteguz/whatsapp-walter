@@ -61,6 +61,10 @@ assert.equal((await view('GET',{'oai-authenticated-user-id':'different-id'})).st
 assert.equal((await view('GET',{authorization:'Bearer test'})).status,404);
 const page=await view();
 assert.equal(page.status,200);
+const trackedPage=await reviewPage(new Request(url+'?utm_source=chatgpt.com',{headers:auth}),e);
+assert.equal(trackedPage.status,200);
+assert((await trackedPage.text()).includes('action="'+new URL(url).pathname+'"'));
+assert.equal((await reviewPage(new Request(url+'?utm_source=chatgpt.com&other=1',{headers:auth}),e)).status,404);
 const html=await page.text();
 assert.match(html,/<dd>Walter Test Inbox<\/dd>/);
 assert.match(html,/<dd>Walter approval test\. Nothing will be sent\.<\/dd>/);
