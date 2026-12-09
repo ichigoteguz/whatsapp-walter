@@ -55,3 +55,10 @@ text remains pending until the owner approves it. Send only the final edited
 text; if replacing a pending draft, cancel the old request first in the dashboard.
 GET /v1/sends/<id> returns request status. Don't retry an unknown delivery.
 No messages are sent by reading or transcribing.
+
+ChatGPT write keys are a separate dashboard purpose. They accept only explicitly
+named chat grants and Send and/or Reply permissions. Their writes are always
+pending until the owner approves in the private, passkey-protected Outbox, even
+when the generic operation is configured to allow scoped agents automatically.
+Their drafts expire after five minutes. An optional `walter-msg:` reply reference
+must already resolve locally to a verified item in the same chat.

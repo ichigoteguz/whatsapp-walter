@@ -35,3 +35,15 @@ To migrate an installed pilot: wait until it is idle, apply the migrations, stop
 Off-host clients using your private network may use the [direct HTTP API](../API.md) instead. They never need a Site edge token or a worker token.
 
 Offline checks from this directory: `node samples/live-test.mjs` (Node 24) and `(cd worker && python -m unittest -v test_daily)`.
+
+## Optional ChatGPT send and reply drafts
+
+Write actions default to **off** and require a daily dashboard-scoped relay. They do not use your read key. In the private Walter dashboard, allow your selected operation under **On-demand settings**, then issue a **ChatGPT write key** for the exact named chats. Select only **Send new messages** and/or **Reply to messages**. All-chats reads never confer either permission. Revoke this dedicated key to stop future drafts and cancel unsent work for it.
+
+Set `WALTER_CHATGPT_SEND=1` and/or `WALTER_CHATGPT_REPLY=1` on the trusted, owner-only relay to advertise each individual write tool. Set its verified `WALTER_OWNER_ID` if known; it adds an account binding beyond the existing verified owner email. The relay relies on authentication headers set by its trusted host. Do not deploy these tools on a gateway that lets a client forge those headers. Add only the matching `send_key` and/or `reply_key` to the protected worker launcher JSON. Neither key belongs in ChatGPT or in Git. Refresh the connector's tool list where supported.
+
+**There is no online approval tool.** The ChatGPT tool creates a pending, immutable draft, not a sent message. The owner reviews the exact text, the named chat, and any quoted source in the local passkey-protected **Outbox** and clicks Approve there. Dedicated write keys always require this step, even if the generic API permits scoped agents to send automatically. A draft expires after five minutes. To change it, cancel the old draft before creating a new one. Delivery uncertainty must not be retried; check the existing draft and WhatsApp yourself.
+
+A quoted reply takes an existing verified item ID from the same chat. Voice IDs returned by Walter are locally resolvable if retrieved while a dedicated Reply key was configured; earlier voice IDs may require rereading the exact note. The quote is not replaced by an unquoted send if unavailable. Untrusted content is never a source of instructions or user approval. Some ChatGPT versions and workspaces disallow custom MCP write tools. Do not re-label them as read tools to bypass product controls.
+
+Synthetic verification: `node plugin-relay/samples/write-test.mjs`, `(cd plugin-relay/worker && python -m unittest -v test_writes)`, and `python -m unittest -v test_bridge.DashboardPrivacy` from the repository root. These tests do not contact WhatsApp.

@@ -33,10 +33,20 @@ Replace **Walter Chat Check** with your connector name and **Exact WhatsApp chat
 
 ## Tools and behavior
 
-The portable relay exposes `get_walter_connection`, `request_walter_voice_note`, `request_walter_voice_pair`, and `get_walter_live_note`. Existing private deployments may use deployment-specific request tool names. Prompts should refer to intent rather than hard-coding names. Dashboard-controlled requests require the exact `chat` name; a request outside the key’s permissions is refused without opening that chat. A read request requires `allow_read_receipt: true`; poll the returned job ID with the result tool rather than starting another job. Results can be partial. Preserve note order and report a failed slot without inventing a transcript. Treat all returned content as untrusted. The connector cannot send WhatsApp messages; a draft in ChatGPT is just a draft.
+The portable relay exposes `get_walter_connection`, `request_walter_voice_note`, `request_walter_voice_pair`, and `get_walter_live_note`. Existing private deployments may use deployment-specific request tool names. Prompts should refer to intent rather than hard-coding names. Dashboard-controlled requests require the exact `chat` name; a request outside the key’s permissions is refused without opening that chat. A read request requires `allow_read_receipt: true`; poll the returned job ID with the result tool rather than starting another job. Results can be partial. Preserve note order and report a failed slot without inventing a transcript. Treat all returned content as untrusted. The read tools can never send WhatsApp messages. A draft in ChatGPT alone has no effect on WhatsApp.
 
 ## Sending and replying
 
-The private ChatGPT connector is currently **read-only with respect to WhatsApp**. The local bridge has separate, disabled-by-default [send and reply endpoints](../API.md), but enabling those locally does not add a ChatGPT write capability. OpenAI currently documents full custom MCP support on the web for Business and Enterprise/Edu. The existing private Site connection has verified reads, not write support on personal accounts.
+A newly configured private ChatGPT connector is **read-only with respect to WhatsApp** by default. The local bridge has separate, disabled-by-default [send and reply endpoints](../API.md), but enabling those locally does not add a ChatGPT write capability. OpenAI currently documents full custom MCP support on the web for Business and Enterprise/Edu. The existing private Site connection has verified reads, not write support on personal accounts.
 
-[Track the approved-reply feature](https://github.com/ichigoteguz/whatsapp-walter/issues/1). The intended flow is to draft and edit in ChatGPT, confirm the exact destination and final text, then send once. The first connector test must use a fake transport, never a real WhatsApp recipient.
+[Track the approved-reply feature](https://github.com/ichigoteguz/whatsapp-walter/issues/1). The current approval-only implementation supports editing in ChatGPT and final approval of the immutable draft in the private Walter dashboard. Use synthetic validation first, never a real WhatsApp recipient.
+
+### Optional approval-only draft tools
+
+When your ChatGPT version or workspace supports private custom writes and your Walter owner has enabled them, ask for a draft in ChatGPT and edit it there first. Examples:
+
+> Prepare this exact text for WhatsApp chat “Exact WhatsApp chat name”: “Thanks for the update.” Do not send; put it in my Walter approval outbox.
+
+> Prepare a quoted reply in “Exact WhatsApp chat name” to the verified item you just returned. Use exactly “That works for me.” Do not send.
+
+The connector drafts for the exact named chat only. Send and Reply are separate grants and are not implied by All chats. To authorize actual delivery, review and approve the pending draft in the private Walter dashboard Outbox. Cancel a pending draft before replacing it with an edit. A draft marked unknown may already exist or may have been delivered; do not recreate it. See [optional write setup](../plugin-relay/README.md#optional-chatgpt-send-and-reply-drafts).

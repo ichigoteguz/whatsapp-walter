@@ -168,6 +168,9 @@ class HostBrowser:
         for i,x in enumerate(slots):
             ext=x.get('ext')
             item={'message_id':x['message_id'],'path':None}
+            source=x.get('source_id')
+            if isinstance(source,str) and re.fullmatch(r'[\w@.:+\-]{1,300}',source,re.ASCII):
+                item['source_id']=source
             result.append(item)
             if ext is None:
                 known={'message_not_visible','readiness_control','menu_open_failed',

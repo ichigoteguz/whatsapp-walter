@@ -2,7 +2,7 @@ import base64, hashlib, io, json, os, re, ssl, sys, tempfile, unicodedata, time
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from urllib.parse import urlparse
-from bridge import ASR, ASR_API, P, db, get
+from bridge import ASR, ASR_API, P, db, get, store_voice_reply_ref
 from host_browser import HostBrowser
 from gradio_client import Client, handle_file
 
@@ -19,7 +19,7 @@ def go(anchor, single=False):
             raise ValueError()
         with db() as c:
             url=get(c,'asr',ASR)
-            if get(c,'capture',False) or get(c,'send','off')!='off' or get(c,'reply','off')!='off':
+            if get(c,'capture',False):
                 raise RuntimeError()
         parsed=urlparse(url)
         ca=P/'asr-ca.pem'
@@ -42,9 +42,12 @@ def go(anchor, single=False):
             if single:
                 raw_id,path=browser.latest_incoming_voice(DISPLAY,Path(folder)/'note')
                 mid='walter-msg:'+hashlib.sha256((DISPLAY+'\0'+raw_id).encode()).hexdigest()
-                slots=[{'message_id':mid,'path':path}]
+                slots=[{'message_id':mid,'path':path,'source_id':raw_id}]
             else:
                 slots=browser.voice_pair(DISPLAY,anchor.removeprefix('walter-msg:') if anchor else None,Path(folder),DISPLAY)
+            if os.environ.get('WALTER_REGISTER_REPLY_ITEMS')=='1':
+                for slot in slots:
+                    store_voice_reply_ref(DISPLAY,slot.get('source_id'),slot['message_id'])
             notes=[{'position':i+1,'message_id':slot['message_id'],
                     'state':'transcription_failed' if slot['path'] is not None else 'download_failed',
                     **({'failure_reason':slot.get('failure_reason','download_unavailable')} if slot['path'] is None else {})}

@@ -190,6 +190,64 @@ class DashboardPrivacy(Policy):
                 self.assertEqual(req(chats=[],all_chats=True,reply=True).status_code,400)
                 self.assertEqual(self.http.get(path,base_url=self.local).json['reply'],'unavailable')
 
+    def test_chatgpt_write_key_cannot_bypass_human_outbox_even_in_auto_mode(self):
+        self.assertEqual(self.http.post('/admin/settings',headers=self.admin,base_url=self.local,
+            json={'send':'auto','reply':'auto'}).status_code,200)
+        def issue(**overrides):
+            payload={'label':'Writer','ops':['send'],'chats':['Sandbox contact'],
+                     'connector_write_only':True}|overrides
+            return self.http.post('/admin/agents',headers=self.admin,base_url=self.local,json=payload)
+        self.assertEqual(issue(all_chats=True,ops=['read','send']).status_code,400)
+        self.assertEqual(issue(ops=['audio','send']).status_code,400)
+        self.assertEqual(issue(chats=[]).status_code,400)
+        r=issue()
+        self.assertEqual(r.status_code,201)
+        auth={'Authorization':'Bearer '+r.json['token'],'Idempotency-Key':'exact-draft-fixture'}
+        req=lambda chat,txt:self.http.post('/v1/send',headers=auth,base_url=self.local,json={'chat':chat,'text':txt})
+        self.assertEqual(req('Other', 'Not this chat').status_code,403)
+        created=req('Sandbox contact','First exact 🌱 draft')
+        self.assertEqual(created.status_code,202)
+        self.assertEqual(created.json['state'],'pending')
+        self.assertEqual(req('Sandbox contact','Edited draft').status_code,409)
+        self.assertEqual(self.http.post('/v1/reply',headers=auth,base_url=self.local,
+            json={'chat':'Sandbox contact','text':'Same chat, but no Reply permission','item_id':'a'*32}).status_code,403)
+        transport=Mock()
+        b.dispatch(transport)
+        transport.send.assert_not_called()
+        ident=created.json['id']
+        approval='/admin/sends/'+ident+'/approve'
+        self.assertEqual(b.app.test_client().post(approval,base_url=self.local).status_code,401)
+        self.assertEqual(self.http.post(approval,headers=self.admin,base_url=self.local).status_code,200)
+        self.assertEqual(self.http.post(approval,headers=self.admin,base_url=self.local).status_code,409)
+        b.dispatch(transport)
+        b.dispatch(transport)
+        transport.send.assert_called_once_with('Sandbox contact','First exact 🌱 draft',None)
+
+    def test_chatgpt_voice_reply_needs_verified_same_chat_and_expires(self):
+        self.assertEqual(self.http.post('/admin/settings',headers=self.admin,base_url=self.local,
+            json={'reply':'approve'}).status_code,200)
+        r=self.http.post('/admin/agents',headers=self.admin,base_url=self.local,json={
+            'label':'Reply key','ops':['reply'],'chats':['Sandbox contact','Other'],
+            'connector_write_only':True})
+        self.assertEqual(r.status_code,201)
+        auth={'Authorization':'Bearer '+r.json['token'],'Idempotency-Key':'voice-reply-fixture'}
+        source='false_voice_123'
+        ref='walter-msg:'+hashlib.sha256(('Sandbox contact\0'+source).encode()).hexdigest()
+        req=lambda chat:self.http.post('/v1/reply',headers=auth,base_url=self.local,
+                                      json={'chat':chat,'text':'Text in reply','item_id':ref})
+        self.assertEqual(req('Sandbox contact').status_code,404)
+        b.store_voice_reply_ref('Sandbox contact',source,ref)
+        self.assertEqual(req('Other').status_code,404)
+        created=req('Sandbox contact')
+        self.assertEqual(created.json['state'],'pending')
+        outbox=self.http.get('/admin/sends',headers=self.admin,base_url=self.local).json
+        self.assertEqual(outbox[0]['reply_kind'],'voice')
+        self.assertTrue(outbox[0]['connector_draft'])
+        ident=created.json['id']
+        with b.db() as c: c.execute('UPDATE sends SET created=? WHERE id=?',(int(time.time())-301,ident))
+        self.assertEqual(self.http.post('/admin/sends/'+ident+'/approve',headers=self.admin,base_url=self.local).status_code,409)
+        self.assertEqual(self.http.get('/v1/sends/'+ident,headers=auth,base_url=self.local).json['state'],'cancelled')
+
 class OnDemand(Policy):
     def allow(self, ops, chats=None):
         r=self.http.post('/admin/agents',headers=self.admin,base_url=self.local,
@@ -514,6 +572,41 @@ class AgentKeyDashboard(unittest.TestCase):
                 chromium.close()
                 httpd.shutdown(); httpd.server_close(); th.join(timeout=3)
                 b.ADMIN_SESSIONS.clear(); fixture.stop()
+
+
+class ConnectorBrowserWrite(unittest.TestCase):
+    def test_send_refuses_composer_text_drift(self):
+        from browser import Browser, UIError
+        browser=Browser(Path('/tmp'))
+        browser.page=Mock()
+        browser.select_chat=Mock()
+        browser.require_chat=Mock()
+        editor=browser.page.locator.return_value
+        editor.count.return_value=1
+        editor.inner_text.side_effect=['','', 'not the approved text']
+        with self.assertRaisesRegex(UIError,'exact approved text'):
+            browser.send('Sandbox contact','Approved text',None)
+        editor.press.assert_not_called()
+
+    def test_reply_fails_closed_when_quote_preview_is_absent(self):
+        from browser import Browser, UIError
+        browser=Browser(Path('/tmp'))
+        browser.page=Mock()
+        browser.select_chat=Mock()
+        browser.require_chat=Mock()
+        browser.open_menu=Mock()
+        browser.message=Mock()
+        editor=browser.page.locator.return_value
+        editor.count.return_value=1
+        editor.inner_text.return_value=''
+        menu=browser.page.get_by_role.return_value.filter.return_value
+        menu.count.side_effect=[0,1]
+        menu.get_by_text.return_value.filter.return_value.count.return_value=1
+        editor.get_by_role.return_value.filter.return_value.count.return_value=0
+        with self.assertRaisesRegex(UIError,'Quoted reply preview'):
+            browser.send('Sandbox contact','Approved reply','false_voice_123')
+        browser.message.assert_called_once_with('false_voice_123')
+        editor.press.assert_not_called()
 
 
 class ScopedVoiceOperation(unittest.TestCase):

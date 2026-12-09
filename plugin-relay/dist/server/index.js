@@ -1,6 +1,8 @@
+import {writeTools,writeCall,writeRoute} from './write.js';
 import {toolsFor,liveCall,liveRoute} from './live.js';
 export default {async fetch(request,env) {
   const path=new URL(request.url).pathname;
+  if(path.startsWith('/relay/write/')) return writeRoute(request,env);
   if(path.startsWith('/relay/live/')) return liveRoute(request,env);
   if(path==='/') return new Response('WhatsApp Walter. Private on-demand voice-note relay.',{headers:{'content-type':'text/plain; charset=utf-8','cache-control':'no-store'}});
   if(path!=='/mcp') return new Response('Not found',{status:404});
@@ -11,9 +13,10 @@ export default {async fetch(request,env) {
   const reply=result=>Response.json({jsonrpc:'2.0',id:id??null,result},{headers:{'cache-control':'no-store'}});
   if(method==='server/discover') return reply({supportedVersions:['2026-07-28'],capabilities:{tools:{}}});
   if(method==='initialize') return reply({protocolVersion:params?.protocolVersion||'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'whatsapp-walter',version:'1.0.0'}});
-  if(method==='tools/list') return reply({tools:toolsFor(env)});
+  if(method==='tools/list') return reply({tools:[...toolsFor(env),...writeTools(env)]});
   if(method==='notifications/initialized') return new Response(null,{status:202});
   if(method==='ping') return reply({});
+  if(method==='tools/call'&&writeTools(env).some(t=>t.name===params?.name)) return reply(await writeCall(request,env,params.name,params.arguments));
   if(method==='tools/call'&&toolsFor(env).some(t=>t.name===params?.name)) return reply(await liveCall(request,env,params.name,params.arguments));
   return Response.json({jsonrpc:'2.0',id:id??null,error:{code:-32601,message:'Method not found'}});
 }};

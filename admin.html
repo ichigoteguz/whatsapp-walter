@@ -77,6 +77,6 @@ output,code{overflow-wrap:anywhere}.row{border-top:1px solid var(--line);margin-
 <label>Selected chats (click a recent chat or enter one exact name per line)<br><textarea id="agentChats" rows="3" maxlength="12100"></textarea></label>
 <label><input type="checkbox" name="ops" value="read" checked> Read messages and transcripts</label><label><input type="checkbox" name="ops" value="audio"> Download and transcribe voice notes</label><label><input type="checkbox" name="ops" value="media"> Download photos and video</label>
 <label><input type="checkbox" name="ops" value="send"> Send new messages</label><label><input type="checkbox" name="ops" value="reply"> Reply to messages</label>
-<p id="agentChatHint"></p><button id="issue" class="primary" type="button">Issue key</button> <button id="copyKey" type="button" hidden>Copy key</button><p id="issueStatus" role="status"></p><output id="issued"></output><div id="agents"></div></section>
+<p id="agentChatHint"></p><label><input type="checkbox" id="connectorWriteKey"> ChatGPT write key (named chats and separate approval for every message)</label><button id="issue" class="primary" type="button">Issue key</button> <button id="copyKey" type="button" hidden>Copy key</button><p id="issueStatus" role="status"></p><output id="issued"></output><div id="agents"></div></section>
 <section><h2>Outbox</h2><button id="outbox">Refresh outbox</button><div id="sends"></div></section></main>
 <script src="/admin.js" defer></script>

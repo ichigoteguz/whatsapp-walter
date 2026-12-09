@@ -125,7 +125,8 @@ async function loadConnector(init=false) {
   const c=await api('/admin/chatgpt-access');
   if(el('app').hidden)return;
   el('connectorForm').hidden=c.mode!=='scoped';
-  el('connectorWrites').textContent='Not available through ChatGPT';
+  const active=Object.entries({Send:c.send,Reply:c.reply}).filter(([,value])=>value==='approve').map(([op])=>op+' ('+(c[op.toLowerCase()+'_chats']||[]).join(', ')+')');
+  el('connectorWrites').textContent=active.length?active.join(' and ')+' require approval in the Walter Outbox':'Not available through ChatGPT';
   el('connectorScope').textContent=c.all_chats?'All chats':c.chats.length?c.chats.join(', '):
       c.mode==='scoped'?'No chats allowed':c.mode==='key_unavailable'?'Connector key unavailable':'No local connector reported';
   if(init){
@@ -157,14 +158,25 @@ async function agents() {
 async function outbox() {
   const target=el('sends');target.replaceChildren();
   for(const a of await api('/admin/sends')) {
-    const d=document.createElement('div'); d.className='row';d.textContent=a.op+' to '+a.chat+' · '+a.state+'\n'+a.body+'\n';
-    if(a.state==='pending') d.append(button('Approve',async()=>{if(confirm('Send this message to '+a.chat+'?')){await api('/admin/sends/'+a.id+'/approve','POST');await outbox()}}));
+    const d=document.createElement('div'); d.className='row';
+    const header=document.createElement('div');
+    header.textContent=(a.connector_draft?'ChatGPT draft · ':'')+a.op+' to '+a.chat+' · '+a.state;
+    d.append(header);
+    const quote=a.op==='reply'?'Reply to '+(a.reply_kind||'unavailable item')+' ['+(a.reply_item||'')+']'+(a.reply_excerpt?'\n'+a.reply_excerpt:''):'';
+    if(quote){ const q=document.createElement('div');q.textContent=quote;d.append(q); }
+    const body=document.createElement('pre');
+    body.style.whiteSpace='pre-wrap';body.textContent=a.body;d.append(body);
+    if(a.state==='pending'&&(a.op!=='reply'||a.reply_kind)) d.append(button('Approve',async()=>{
+      if(confirm(a.op+' to '+a.chat+'?\n'+(quote?quote+'\n\n':'\n')+a.body)){
+        await api('/admin/sends/'+a.id+'/approve','POST');await outbox();
+      }
+    }));
     if(['pending','queued'].includes(a.state)) d.append(button('Cancel',async()=>{await api('/admin/sends/'+a.id+'/cancel','POST');await outbox()}));
     target.append(d);
   }
 }
 function locked() {
-  clearPair(); el('linkStatus').textContent=''; clearIssued(); issueStatus(''); el('agentChats').value=''; el('allChats').checked=false;
+  clearPair(); el('linkStatus').textContent=''; clearIssued(); issueStatus(''); el('agentChats').value=''; el('allChats').checked=false; el('connectorWriteKey').checked=false;
   for(const id of ['connectorScope','connectorWrites','connectorStatus'])el(id).textContent='';
   el('connectorChats').value=''; el('connectorAll').checked=false; el('connectorForm').hidden=true;
   chatNames=[]; chatLimit=5; renderChatOptions(); el('moreChats').hidden=true; el('chatLoadStatus').textContent='';
@@ -249,6 +261,10 @@ el('issue').onclick=async()=>{
   const label=el('label').value.trim();
   const ops=[...document.querySelectorAll('[name=ops]:checked')].map(x=>x.value);
   const chats=chatValues(), all_chats=el('allChats').checked;
+  const connector_write_only=el('connectorWriteKey').checked;
+  if(connector_write_only&&(all_chats||!chats.length||!ops.length||ops.some(x=>!['send','reply'].includes(x)))){
+    issueStatus('Choose named chats and only Send or Reply for a ChatGPT write key.');return
+  }
   if(!label){issueStatus('Enter an agent name.');el('label').focus();return}
   if(!chats.length&&!defaultAgentChat&&!all_chats){
     issueStatus('Enter at least one exact WhatsApp chat name.');el('agentChats').focus();return
@@ -264,7 +280,7 @@ el('issue').onclick=async()=>{
   if(all_chats&&!confirm('Give this agent read access to all WhatsApp chats, including new chats?')) return;
   el('issue').disabled=true; issueStatus('Issuing key…');
   try {
-    const r=await api('/admin/agents','POST',{label,ops,all_chats,...(chats.length?{chats}:{})});
+    const r=await api('/admin/agents','POST',{label,ops,all_chats,connector_write_only,...(chats.length?{chats}:{})});
     clearIssued();
     el('issued').textContent=r.token; el('copyKey').hidden=false;
     issueStatus('Key issued. Copy it now; Walter won’t show it again after you leave this page.');

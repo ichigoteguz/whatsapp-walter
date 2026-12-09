@@ -927,7 +927,7 @@ class Browser:
             raise UIError('Exactly two new incoming voice notes were not verified')
         result=[]
         for i,source in enumerate(notes):
-            item={'message_id':'walter-msg:'+hashlib.sha256((canonical+'\0'+source).encode()).hexdigest(), 'ext':None}
+            item={'message_id':'walter-msg:'+hashlib.sha256((canonical+'\0'+source).encode()).hexdigest(), 'ext':None,'source_id':source}
             self.require_chat(name)
             try:
                 slot=where.with_name(where.name+'-'+str(i))
@@ -965,9 +965,24 @@ class Browser:
     def send(self,name,body,reply_id):
         self.select_chat(name)
         self.require_chat(name)
+        editor=self.page.locator('#main footer [contenteditable="true"]')
+        if editor.count()!=1 or editor.inner_text().strip():
+            raise UIError('Composer unavailable or contains a draft')
         if reply_id:
+            visible_menu=self.page.get_by_role('menu').filter(visible=True)
+            if visible_menu.count()!=0:
+                raise UIError('Existing menu prevents a verified reply')
             self.open_menu(self.message(reply_id))
-            self.page.get_by_text('Reply',exact=True).last.click()
+            reply=visible_menu.get_by_text('Reply',exact=True).filter(visible=True)
+            reply.wait_for(state='visible',timeout=2500)
+            if visible_menu.count()!=1 or reply.count()!=1:
+                raise UIError('Could not verify one reply menu action')
+            self.require_chat(name)
+            reply.click()
+            # Do not silently turn a failed quote into an ordinary send.
+            preview=self.page.locator('#main footer').get_by_role('button',name=re.compile(r'^Cancel reply$',re.I)).filter(visible=True)
+            if preview.count()!=1:
+                raise UIError('Quoted reply preview is not confirmed')
         editor=self.page.locator('#main footer [contenteditable="true"]')
         if editor.count()!=1 or editor.inner_text().strip():
             raise UIError('Composer unavailable or contains a draft')
@@ -975,6 +990,10 @@ class Browser:
         # Treat outcome as unknown if the UI does not confirm; never retry automatically.
         old=self.page.locator('#main .message-out .selectable-text').count()
         self.require_chat(name)
+        if editor.inner_text().replace('\r\n','\n')!=body.replace('\r\n','\n'):
+            raise UIError('Composer does not contain the exact approved text')
+        if reply_id and preview.count()!=1:
+            raise UIError('Quoted reply preview disappeared before sending')
         editor.press('Enter')
         self.page.wait_for_function("""({old,body}) => {
             const e=[...document.querySelectorAll('#main .message-out .selectable-text')];

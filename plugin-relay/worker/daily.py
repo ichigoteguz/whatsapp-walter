@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+import writes
 
 TARGET='approved-voice-read-only'
 SCOPED_TARGET='agent-scoped-voice-read-only'
@@ -23,7 +24,7 @@ def mark(state,step='',job_id=None):
 
 def unpack(raw):
     val=json.loads(raw)
-    if not isinstance(val,dict) or set(val)-{'relay_url','site','worker','chat','agent_key'}: raise ValueError('config')
+    if not isinstance(val,dict) or set(val)-{'relay_url','site','worker','chat','agent_key','send_key','reply_key'}: raise ValueError('config')
     url=val['relay_url'].rstrip('/')
     u=urlsplit(url)
     if u.scheme!='https' or not u.hostname or u.username or u.password or u.path or u.query or u.fragment:
@@ -39,12 +40,16 @@ def unpack(raw):
     if val.get('site'):
         if not re.fullmatch(r'[A-Za-z0-9_-]{43}',val['site']): raise ValueError('site credential')
         headers['OAI-Sites-Authorization']='Bearer '+val['site']
-    return url+'/relay/live/', headers,chat,agent_key
+    write_keys={op:val[op+'_key'] for op in ('send','reply') if op+'_key' in val}
+    if write_keys and (not agent_key or any(not isinstance(k,str) or not re.fullmatch(r'[A-Za-z0-9_-]{48}',k) or k==agent_key for k in write_keys.values())):
+        raise ValueError('Optional write keys must be separate dedicated keys')
+    return url+'/relay/live/', headers,chat,agent_key,write_keys
 
 def request(opener, base, headers, route, payload=None):
-    if route not in {'check','presence','claim','complete'}: raise ValueError('route')
+    if route not in {'check','presence','claim','complete','../write/claim','../write/complete','../write/capabilities'}: raise ValueError('route')
     body=json.dumps(payload or {},ensure_ascii=False).encode()
-    req=Request(base+route, data=body, headers={**headers,'Content-Type':'application/json; charset=utf-8'}, method='POST')
+    path=base.removesuffix('live/')+'write/'+route.rsplit('/',1)[-1] if route.startswith('../write/') else base+route
+    req=Request(path, data=body, headers={**headers,'Content-Type':'application/json; charset=utf-8'}, method='POST')
     with opener.open(req,timeout=15) as res:
         return json.loads(res.read(65536))
 
@@ -67,13 +72,22 @@ def can_read(chat,agent_key):
     scope=local_scope(agent_key)
     return scope.get('all_chats') is True or chat in scope.get('chats',[])
 
-def report_connector(chat,agent_key):
+def report_connector(chat,agent_key,write_keys=None,enabled=None):
     v={'mode':'pilot','chat':chat} if not agent_key else {'mode':'scoped','agent_id':local_scope(agent_key).get('agent_id')}
+    if write_keys and enabled:
+        for op,key in write_keys.items():
+            if enabled.get(op) is True:
+                try:
+                    conf=writes.request('/v1/chats',key)
+                    if conf.get('connector_write_only') is True and op in conf.get('ops',[]):
+                        v[op+'_agent_id']=conf.get('agent_id')
+                except Exception:
+                    pass
     p=ROOT/'connector.tmp'
     p.write_text(json.dumps(v),encoding='utf-8')
     p.replace(ROOT/'connector.json')
 
-def process(job,chat,agent_key=None):
+def process(job,chat,agent_key=None,register_reply_items=False):
     expected=SCOPED_TARGET if agent_key else TARGET
     if job.get('target')!=expected or not all(isinstance(job.get(k),str) and UUID.fullmatch(job[k]) for k in ('job_id','claim')):
         raise ValueError('invalid_claim')
@@ -90,7 +104,7 @@ def process(job,chat,agent_key=None):
     pair=bool(anchor or mode)
     args=[sys.executable,str(Path(__file__).with_name('notes.py')),anchor or ('--latest' if pair else '--single')]
     try:
-        proc=subprocess.run(args,env={**os.environ,'WALTER_CHAT_NAME':chat},capture_output=True,timeout=178,check=True)
+        proc=subprocess.run(args,env={**os.environ,'WALTER_CHAT_NAME':chat,'WALTER_REGISTER_REPLY_ITEMS':'1' if register_reply_items else '0'},capture_output=True,timeout=178,check=True)
         lines=[s[8:] for s in proc.stdout.splitlines() if s.startswith(b'PAYLOAD:')]
         if len(lines)!=1: raise ValueError('output')
         payload=json.loads(base64.b64decode(lines[0],validate=True))
@@ -110,7 +124,7 @@ def browser_presence():
     except Exception:
         return 'offline'
 
-def loop(base,headers,chat,agent_key=None):
+def loop(base,headers,chat,agent_key=None,write_keys=None):
     opener=build_opener(NoRedirect())
     last_beat=0; st='offline'; connected=False
     while True:
@@ -121,7 +135,11 @@ def loop(base,headers,chat,agent_key=None):
                     raise ValueError('preflight')
                 connected=True
             if time.monotonic()-last_beat>=8:
-                report_connector(chat,agent_key)
+                features={}
+                if write_keys:
+                    try: features=request(opener,base,headers,'../write/capabilities')
+                    except Exception: pass
+                report_connector(chat,agent_key,write_keys,features)
                 st=browser_presence()
                 if request(opener,base,headers,'presence',{'state':st}).get('worker_authenticated') is not True:
                     raise ValueError('presence')
@@ -131,11 +149,20 @@ def loop(base,headers,chat,agent_key=None):
                 time.sleep(4); continue
             job=request(opener,base,headers,'claim')
             if job.get('idle') is True:
+                if write_keys:
+                    try:
+                        draft=request(opener,base,headers,'../write/claim')
+                        if not draft.get('idle'):
+                            out=writes.process(draft,write_keys)
+                            request(opener,base,headers,'../write/complete',out)
+                    except Exception:
+                        # Never retry an uncertain write claim. Read polling is independent.
+                        pass
                 if not (ROOT/'status.json').exists(): mark('waiting')
                 time.sleep(4); continue
             j=job.get('job_id')
             mark('working',job_id=j if isinstance(j,str) and UUID.fullmatch(j) else None)
-            payload,pair=process(job,chat,agent_key)
+            payload,pair=process(job,chat,agent_key,register_reply_items=bool(write_keys and write_keys.get('reply')))
             done=request(opener,base,headers,'complete',payload)
             if done.get('accepted') is not True: raise ValueError('completion')
             if done.get('stage')=='ready':
@@ -158,10 +185,10 @@ def start(raw):
         except BlockingIOError: return
         (ROOT/'pid').write_text(str(os.getpid()),encoding='ascii')
         signal.signal(signal.SIGTERM,lambda *_:sys.exit(0))
-        base,headers,chat,agent_key=unpack(raw)
+        base,headers,chat,agent_key,write_keys=unpack(raw)
         os.environ['WA_HOST_BROWSER_IPC']='/dev/shm/walter-pilot-ipc'
         mark('waiting')
-        try: loop(base,headers,chat,agent_key)
+        try: loop(base,headers,chat,agent_key,write_keys)
         finally:
             (ROOT/'pid').unlink(missing_ok=True)
             (ROOT/'connector.json').unlink(missing_ok=True)

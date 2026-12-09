@@ -1,0 +1,75 @@
+"""Local write worker: queue a draft, never approve it or retry a write."""
+import json
+import re
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs): return None
+
+def exact_chat(chat):
+    return isinstance(chat,str) and 0<len(chat)<=120 and chat==chat.strip() and chat.isprintable()
+
+UUID=re.compile(r'[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}')
+
+BASE='http://127.0.0.1:8790'
+ID=re.compile(r'[a-f0-9]{32}')
+REF=re.compile(r'(?:[a-f0-9]{32}|walter-msg:[a-f0-9]{64})')
+
+def request(path,key,body=None,idem=None):
+    headers={'Authorization':'Bearer '+key}
+    if body is not None:
+        headers['Content-Type']='application/json; charset=utf-8'
+    if idem is not None:
+        headers['Idempotency-Key']=idem
+    data=json.dumps(body,ensure_ascii=False).encode('utf-8') if body is not None else None
+    req=Request(BASE+path,data=data,headers=headers)
+    with build_opener(ProxyHandler({}),NoRedirect()).open(req,timeout=5) as res:
+        return json.loads(res.read(131072))
+
+def process(job,keys,call=request):
+    op=job.get('op')
+    ident=job.get('request_id')
+    claim=job.get('claim')
+    if op not in ('send','reply') or any(not isinstance(x,str) or not UUID.fullmatch(x) for x in (ident,claim)):
+        raise ValueError('invalid write claim')
+    res={'request_id':ident,'claim':claim}
+    key=keys.get(op)
+    if job.get('kind')=='status':
+        local=job.get('bridge_id')
+        if not key or not isinstance(local,str) or not ID.fullmatch(local): return res|{'state':'denied'}
+        try:
+            s=call('/v1/sends/'+local,key).get('state')
+        except HTTPError as exc:
+            return res|{'state':'denied' if exc.code in (401,403,404) else 'unknown'}
+        except Exception:
+            return res|{'state':'unknown'}
+        return res|{'state':{'queued':'dispatching'}.get(s,s) if s in
+                    {'pending','queued','dispatching','sent','cancelled','unknown'} else 'unknown'}
+    if job.get('kind')!='draft':
+        raise ValueError('unknown write request')
+    chat,body,item=job.get('chat'),job.get('text'),job.get('item_id')
+    expected={'request_id','claim','kind','op','chat','text'}|({'item_id'} if op=='reply' else set())
+    if (not key or set(job)!=expected or not exact_chat(chat) or not isinstance(body,str) or
+            not body.strip() or len(body)>4000 or (op=='reply' and (not isinstance(item,str) or not REF.fullmatch(item)))):
+        return res|{'state':'denied'}
+    try:
+        grants=call('/v1/chats',key)
+        if (grants.get('connector_write_only') is not True or
+                grants.get('all_chats') is not False or op not in grants.get('ops',[]) or
+                chat not in grants.get('chats',[])):
+            return res|{'state':'denied'}
+    except Exception:
+        return res|{'state':'denied'} # No write attempted.
+    payload={'chat':chat,'text':body}|({'item_id':item} if op=='reply' else {})
+    try:
+        out=call('/v1/'+op,key,payload,'walter-chatgpt:'+ident)
+    except HTTPError as exc:
+        return res|{'state':'denied' if exc.code in (400,401,403,404,429) else 'unknown'}
+    except Exception:
+        return res|{'state':'unknown'}
+    local=out.get('id')
+    if out.get('state')!='pending' or not isinstance(local,str) or not ID.fullmatch(local):
+        return res|{'state':'unknown'}
+    return res|{'state':'pending','bridge_id':local}

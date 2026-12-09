@@ -233,6 +233,7 @@ def init():
         CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY,chat TEXT NOT NULL,source TEXT NOT NULL,body TEXT,
            kind TEXT NOT NULL,audio TEXT,transcript TEXT,state TEXT NOT NULL,created INTEGER NOT NULL,
            tries INTEGER NOT NULL DEFAULT 0, next INTEGER NOT NULL DEFAULT 0, UNIQUE(chat,source));
+        CREATE TABLE IF NOT EXISTS walter_reply_refs(ref TEXT NOT NULL, chat TEXT NOT NULL,item_id TEXT NOT NULL, PRIMARY KEY(ref,chat));
         CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,item TEXT,chat TEXT,created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS sends(id TEXT PRIMARY KEY,agent TEXT NOT NULL,chat TEXT NOT NULL,
           op TEXT NOT NULL,body TEXT NOT NULL,reply TEXT,state TEXT NOT NULL,idem TEXT NOT NULL,created INTEGER NOT NULL,
@@ -361,6 +362,15 @@ def connector_config(c):
             if set(policy.get('ops',[]))=={'read','audio'}:
                 result.update(mode='scoped',chats=policy.get('chats',[]),all_chats=policy.get('all_chats') is True,agent_id=ident)
         if result['mode']!='scoped': result['mode']='key_unavailable'
+        else:
+            for op in ('send','reply'):
+                writer=v.get(op+'_agent_id')
+                grant=c.execute('SELECT scope FROM agents WHERE id=? AND enabled=1',(writer,)).fetchone() if isinstance(writer,str) and re.fullmatch(r'[a-f0-9]{32}',writer) else None
+                if grant and get(c,op,'off')!='off':
+                    policy=json.loads(grant['scope'])
+                    if policy.get('connector_write_only') is True and op in policy.get('ops',[]) and not policy.get('all_chats'):
+                        result[op]='approve'
+                        result[op+'_chats']=policy.get('chats',[])
     return result
 
 @app.route('/admin/chatgpt-access',methods=['GET','PUT'])
@@ -455,6 +465,10 @@ def issue():
         return {'error':'Select at least one valid permission.'},400
     all_chats=v.get('all_chats',False)
     if type(all_chats) is not bool: abort(400)
+    connector_write_only=v.get('connector_write_only',False)
+    if (type(connector_write_only) is not bool or
+            (connector_write_only and (all_chats or not set(ops)<={'send','reply'} or not v.get('chats')))):
+        return {'error':'Connector writes need explicit named chats, only Send or Reply, and no All chats grant.'},400
     if all_chats and 'read' not in ops:
         return {'error':'All chats requires the Read messages permission.'},400
     key=secrets.token_urlsafe(36)
@@ -470,7 +484,7 @@ def issue():
             return {'error':'Use up to 100 exact chat names, each up to 120 characters.'},400
         if all_chats and not chats and any(op in ops for op in ('send','reply')):
             return {'error':'Choose specific chats to grant Send or Reply.'},400
-        c.execute('INSERT INTO agents VALUES(?,?,?,?,1)',(ident,label.strip(),hashlib.sha256(key.encode()).hexdigest(),json.dumps({'ops':ops,'chats':list(dict.fromkeys(chats)),'all_chats':all_chats})))
+        c.execute('INSERT INTO agents VALUES(?,?,?,?,1)',(ident,label.strip(),hashlib.sha256(key.encode()).hexdigest(),json.dumps({'ops':ops,'chats':list(dict.fromkeys(chats)),'all_chats':all_chats,**({'connector_write_only':True} if connector_write_only else {})})))
     return {'id':ident,'token':key},201
 
 @app.delete('/admin/agents/<ident>')
@@ -508,7 +522,14 @@ def login_image():
 def pending():
     admin()
     with db() as c:
-        return [dict(x) for x in c.execute("SELECT id,chat,op,body,state,created FROM sends ORDER BY created DESC LIMIT 25")]
+        rows=c.execute('''SELECT s.id,s.chat,s.op,s.body,s.state,s.created,s.reply AS reply_item,
+            i.kind AS reply_kind,substr(i.body,1,300) AS reply_excerpt,
+            a.scope AS agent_scope FROM sends s JOIN agents a ON a.id=s.agent
+            LEFT JOIN items i ON i.id=s.reply AND i.chat=s.chat
+            ORDER BY s.created DESC LIMIT 25''')
+        return [{k:r[k] for k in ('id','chat','op','body','state','created','reply_item','reply_kind','reply_excerpt')}|
+                {'connector_draft':json.loads(r['agent_scope']).get('connector_write_only') is True}
+                for r in rows]
 
 @app.post('/admin/sends/<ident>/<decision>')
 def decide(ident,decision):
@@ -517,7 +538,11 @@ def decide(ident,decision):
     with LOCK,db() as c:
         r=c.execute('SELECT * FROM sends WHERE id=?',(ident,)).fetchone()
         if not r or r['state'] not in ('pending','queued'): abort(409)
-        if decision=='approve' and (get(c,r['op'],'off')=='off' or not scope(c,r['agent'],r['op'],r['chat'])): abort(403)
+        if decision=='approve':
+            if r['state']!='pending': abort(409)
+            if get(c,r['op'],'off')=='off' or not scope(c,r['agent'],r['op'],r['chat']): abort(403)
+            if approval_expired(c,r): abort(409)
+            if r['reply'] and not c.execute('SELECT 1 FROM items WHERE id=? AND chat=?',(r['reply'],r['chat'])).fetchone(): abort(409)
         c.execute('UPDATE sends SET state=? WHERE id=?',('queued' if decision=='approve' else 'cancelled',ident))
     return {'ok':True}
 
@@ -704,6 +729,27 @@ def transcribe_item(ident):
     finally:
         MEDIA_SLOTS.release()
 
+def store_voice_reply_ref(chat, source, message_id):
+    # Called locally with a verified browser result; never accept a connector-supplied source.
+    if (not isinstance(chat,str) or not isinstance(source,str) or
+            not re.fullmatch(r'[\w@.:+\-]{1,300}',source,re.ASCII) or
+            message_id!='walter-msg:'+hashlib.sha256((chat+'\0'+source).encode()).hexdigest()):
+        return
+    with LOCK,db() as c:
+        c.execute('INSERT OR IGNORE INTO items(id,chat,source,body,kind,state,created) VALUES(?,?,?,?,?,?,?)',
+                  (uuid.uuid4().hex,chat,source,None,'voice','available',int(time.time())))
+        item=c.execute('SELECT id FROM items WHERE chat=? AND source=? AND kind=?',(chat,source,'voice')).fetchone()
+        if item:
+            c.execute('INSERT OR REPLACE INTO walter_reply_refs VALUES(?,?,?)',(message_id,chat,item['id']))
+
+def connector_write_key(c,agent_id):
+    row=c.execute('SELECT scope FROM agents WHERE id=?',(agent_id,)).fetchone()
+    return bool(row and json.loads(row['scope']).get('connector_write_only') is True)
+
+def approval_expired(c,row):
+    age=300 if connector_write_key(c,row['agent']) else 3600
+    return row['created']<=int(time.time())-age
+
 @app.post('/v1/<op>')
 def enqueue(op):
     if op not in ('send','reply'): abort(404)
@@ -720,6 +766,10 @@ def enqueue(op):
         reply=v.get('item_id') if op=='reply' else None
         if op=='reply':
             if not isinstance(reply,str): abort(400)
+            if re.fullmatch(r'walter-msg:[a-f0-9]{64}',reply):
+                target=c.execute('SELECT item_id FROM walter_reply_refs WHERE ref=? AND chat=?',(reply,chat)).fetchone()
+                if not target: abort(404)
+                reply=target['item_id']
             if not c.execute('SELECT 1 FROM items WHERE id=? AND chat=?',(reply,chat)).fetchone(): abort(404)
         old=c.execute('SELECT * FROM sends WHERE agent=? AND idem=?',(a,idem)).fetchone()
         if old:
@@ -727,7 +777,7 @@ def enqueue(op):
             return {'id':old['id'],'state':old['state']}
         if c.execute("SELECT count(*) FROM sends WHERE agent=? AND created>?",(a,int(time.time())-3600)).fetchone()[0]>=12: abort(429)
         ident=uuid.uuid4().hex
-        st='queued' if mode=='auto' else 'pending'
+        st='queued' if mode=='auto' and not connector_write_key(c,a) else 'pending'
         c.execute('INSERT INTO sends VALUES(?,?,?,?,?,?,?,?,?)',(ident,a,chat,op,body,reply,st,idem,int(time.time())))
         return {'id':ident,'state':st},202
 
@@ -735,9 +785,9 @@ def enqueue(op):
 def send_status(ident):
     with db() as c:
         a=agent(c)
-        r=c.execute('SELECT id,state,created FROM sends WHERE id=? AND agent=?',(ident,a)).fetchone()
+        r=c.execute('SELECT id,state,created,agent FROM sends WHERE id=? AND agent=?',(ident,a)).fetchone()
         if not r: abort(404)
-        return dict(r)
+        return {'id':r['id'],'state':'cancelled' if r['state'] in ('queued','pending') and approval_expired(c,r) else r['state'],'created':r['created']}
 
 def dispatch(b):
     with LOCK:
@@ -746,7 +796,7 @@ def dispatch(b):
             if not r: return
             mode=get(c,r['op'],'off')
             if (mode=='off' or not scope(c,r['agent'],r['op'],r['chat'])
-                    or r['created']<int(time.time())-3600):
+                    or approval_expired(c,r)):
                 c.execute("UPDATE sends SET state='cancelled' WHERE id=?",(r['id'],)); return
             src=None
             if r['reply']:
@@ -884,6 +934,10 @@ def cleanup():
                 c.execute('DELETE FROM items WHERE created<?',(age,))
                 c.execute('DELETE FROM events WHERE created<?',(age,))
                 c.execute("UPDATE sends SET state='cancelled' WHERE created<? AND state IN ('queued','pending')",(now-3600,))
+                for row in c.execute("SELECT id,agent,created FROM sends WHERE created<=? AND state IN ('pending','queued')",(now-300,)).fetchall():
+                    if approval_expired(c,row):
+                        c.execute("UPDATE sends SET state='cancelled' WHERE id=?",(row['id'],))
+                c.execute('DELETE FROM walter_reply_refs WHERE item_id NOT IN (SELECT id FROM items)')
                 c.execute("UPDATE sends SET body='' WHERE created<?",(age,))
         except Exception: pass
 
