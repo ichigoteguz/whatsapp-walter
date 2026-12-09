@@ -27,6 +27,17 @@ class WorkerWriteTest(unittest.TestCase):
         self.assertEqual(writes.process(reviewed,{'reply':KEY},denied)['state'],'denied')
         self.assertEqual(denied.call_count,1)
 
+    def test_lost_review_ack_uses_get_without_resubmitting(self):
+        reviewed=job()|{'kind':'reviewed','proof':'e'*64,'expires_at':123456}
+        for lookup,expected in (({'id':BRIDGE},'dispatching'),(TimeoutError(),'unknown'),({},'unknown')):
+            call=Mock(side_effect=[GRANT,TimeoutError(),lookup])
+            out=writes.process(reviewed,{'reply':KEY},call)
+            self.assertEqual(out['state'],expected)
+            self.assertEqual(out.get('bridge_id'),BRIDGE if expected=='dispatching' else None)
+            self.assertEqual(call.call_count,3)
+            self.assertEqual(call.call_args.args,('/v1/reviewed/status/'+ID,KEY))
+            self.assertEqual(call.call_args_list[1].args[0],'/v1/reviewed/reply')
+
     def test_reply_requires_named_grant_and_passes_exact_payload(self):
         call=Mock(side_effect=[GRANT,{'state':'pending','id':BRIDGE}])
         out=writes.process(job(),{'reply':KEY},call)

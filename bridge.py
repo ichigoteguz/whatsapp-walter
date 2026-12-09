@@ -314,7 +314,13 @@ def route_error(exc):
 
 @app.get('/health')
 def health():
+    # A reviewed-write deployment must not look healthy without its verifier.
+    if os.environ.get('WALTER_REQUIRE_REVIEW_KEY')=='1' and not review_key_configured():
+        return {'ok':False,'reason':'approval_verifier_unconfigured'},503
     return {'ok':True}
+
+def review_key_configured():
+    return re.fullmatch(r'[a-f0-9]{64}',os.environ.get('WALTER_REVIEW_KEY','')) is not None
 
 @app.get('/')
 def homepage():
@@ -812,6 +818,19 @@ def enqueue_message(op, reviewed):
         st='queued' if reviewed or (mode=='auto' and not connector_write_key(c,a)) else 'pending'
         c.execute('INSERT INTO sends VALUES(?,?,?,?,?,?,?,?,?)',(ident,a,chat,op,body,reply,st,idem,int(time.time())))
         return {'id':ident,'state':st},202
+
+@app.get('/v1/reviewed/status/<request_id>')
+def reviewed_status(request_id):
+    # Reconcile by approval ID without touching the outbox or opening WhatsApp.
+    if not re.fullmatch(r'[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}',request_id):
+        abort(404)
+    with db() as c:
+        a=agent(c)
+        if not connector_write_key(c,a): abort(403)
+        r=c.execute('SELECT id FROM sends WHERE idem=? AND agent=?',
+                    ('walter-reviewed:'+request_id,a)).fetchone()
+        if not r: abort(404)
+        return {'id':r['id']}
 
 @app.get('/v1/sends/<ident>')
 def send_status(ident):

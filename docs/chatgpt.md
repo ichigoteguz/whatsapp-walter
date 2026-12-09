@@ -77,3 +77,16 @@ On a test instance, apply migration `0006_walter_confirmation_probe.sql`, set `W
 If ChatGPT cannot open the custom card, ask **Run Walter’s built-in confirmation test. Don’t open WhatsApp or send anything.** The test records only a synthetic receipt. A successful receipt alone does not establish that the client showed an approval prompt; look for ChatGPT’s own confirmation step. It does not authorize or enable live sends.
 
 If a low-risk default allows the probe to run silently, use **Allow read-only tools** for Walter only, where available. Then run **Walter's exact-message approval dry run** with the synthetic recipient `Walter Test Inbox` and message `Walter approval test. Nothing will be sent.` Check that ChatGPT asks before the call and whether the prompt shows both fields. The dry run cannot contact WhatsApp or send anything; a result by itself is not evidence of a prompt.
+
+### Approval reliability
+
+For a Compose deployment that accepts connector-reviewed sends or replies, set
+`WALTER_REQUIRE_REVIEW_KEY=1` and supply `WALTER_REVIEW_KEY` through protected
+deployment configuration. Do not commit the key. A missing or malformed key
+makes the bridge health check fail; the worker won't claim reviewed writes
+without a configured verifier.
+
+If the bridge's reply to a submission is lost, the worker checks the existing
+request by ID rather than submitting it again. If delivery is still unknown,
+check WhatsApp before making a new request. Walter never automatically resends
+an uncertain message.

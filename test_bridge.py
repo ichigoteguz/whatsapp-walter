@@ -274,10 +274,27 @@ class DashboardPrivacy(Policy):
             self.assertEqual(first.status_code,202)
             self.assertEqual(first.json['state'],'queued')
             self.assertEqual(post(v).json['id'],first.json['id'])
+            url='/v1/reviewed/status/'+uid
+            found=self.http.get(url,base_url=self.local,headers=auth)
+            self.assertEqual(found.json,{'id':first.json['id']})
+            self.assertEqual(self.http.get(url,base_url=self.local,headers=self.agent).status_code,403)
+            other=self.http.post('/admin/agents',headers=self.admin,base_url=self.local,
+                json={'label':'Different agent','ops':['send'],'chats':[chat],'connector_write_only':True})
+            self.assertEqual(other.status_code,201)
+            self.assertEqual(self.http.get(url,base_url=self.local,
+                headers={'Authorization':'Bearer '+other.json['token']}).status_code,404)
             transport=Mock()
             b.dispatch(transport)
             b.dispatch(transport)
             transport.send.assert_called_once_with(chat,body,None)
+
+    def test_review_health_fails_closed_only_when_required(self):
+        with patch.dict(b.os.environ,{'WALTER_REQUIRE_REVIEW_KEY':'1','WALTER_REVIEW_KEY':''}):
+            self.assertEqual(self.http.get('/health').status_code,503)
+            with patch.dict(b.os.environ,{'WALTER_REVIEW_KEY':'a'*64}):
+                self.assertEqual(self.http.get('/health').status_code,200)
+        with patch.dict(b.os.environ,{'WALTER_REQUIRE_REVIEW_KEY':'0','WALTER_REVIEW_KEY':''}):
+            self.assertEqual(self.http.get('/health').status_code,200)
 
 class OnDemand(Policy):
     def allow(self, ops, chats=None):

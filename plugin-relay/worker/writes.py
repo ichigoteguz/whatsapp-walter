@@ -28,6 +28,17 @@ def request(path,key,body=None,idem=None):
     with build_opener(ProxyHandler({}),NoRedirect()).open(req,timeout=5) as res:
         return json.loads(res.read(131072))
 
+def reconcile_reviewed(res,key,call):
+    # The POST may already have queued and sent the message. Recovery is GET-only.
+    try:
+        local=call('/v1/reviewed/status/'+res['request_id'],key).get('id')
+        if isinstance(local,str) and ID.fullmatch(local):
+            # The relay can now use its ordinary status poll to get the final state.
+            return res|{'state':'dispatching','bridge_id':local}
+    except Exception:
+        pass
+    return res|{'state':'unknown'}
+
 def process(job,keys,call=request):
     op=job.get('op')
     ident=job.get('request_id')
@@ -70,10 +81,11 @@ def process(job,keys,call=request):
     try:
         out=call('/v1/'+('reviewed/' if reviewed else '')+op,key,payload,('walter-reviewed:' if reviewed else 'walter-chatgpt:')+ident)
     except HTTPError as exc:
-        return res|{'state':'denied' if exc.code in (400,401,403,404,429) else 'unknown'}
+        if exc.code in (400,401,403,404,429): return res|{'state':'denied'}
+        return reconcile_reviewed(res,key,call) if reviewed else res|{'state':'unknown'}
     except Exception:
-        return res|{'state':'unknown'}
-    local=out.get('id')
-    if out.get('state')!=('queued' if reviewed else 'pending') or not isinstance(local,str) or not ID.fullmatch(local):
-        return res|{'state':'unknown'}
+        return reconcile_reviewed(res,key,call) if reviewed else res|{'state':'unknown'}
+    local=out.get('id') if isinstance(out,dict) else None
+    if not isinstance(local,str) or not ID.fullmatch(local) or out.get('state')!=('queued' if reviewed else 'pending'):
+        return reconcile_reviewed(res,key,call) if reviewed else res|{'state':'unknown'}
     return res|{'state':'dispatching' if reviewed else 'pending','bridge_id':local}

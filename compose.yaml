@@ -9,6 +9,7 @@ services:
     environment:
       WA_BASE_URL: ${WA_BASE_URL:-http://localhost:8790}
       WALTER_REVIEW_KEY: ${WALTER_REVIEW_KEY:-}
+      WALTER_REQUIRE_REVIEW_KEY: ${WALTER_REQUIRE_REVIEW_KEY:-0}
       ASR_URL: ${ASR_URL:-}
       ASR_API: ${ASR_API:-/transcribe}
       ASR_CA_HOST: ${ASR_CA_HOST:-}

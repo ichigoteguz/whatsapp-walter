@@ -180,7 +180,10 @@ def loop(base,headers,chat,agent_key=None,write_keys=None):
                 time.sleep(4); continue
             job=request(opener,base,headers,'claim')
             if job.get('idle') is True:
-                if write_keys:
+                # Avoid claiming reviewed writes when the verifier is missing.
+                # Leave the relay's existing expiry in charge; never replay a claim.
+                if write_keys and (os.environ.get('WALTER_REQUIRE_REVIEW_KEY')!='1' or
+                                   re.fullmatch(r'[a-f0-9]{64}',os.environ.get('WALTER_REVIEW_KEY',''))):
                     try:
                         draft=request(opener,base,headers,'../write/claim')
                         if not draft.get('idle'):
