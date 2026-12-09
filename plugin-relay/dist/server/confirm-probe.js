@@ -62,6 +62,21 @@ export async function confirmationProbeCall(req,e,name,args){
 }
 
 const escapeHtml=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+async function shortReviewForm(req){
+ const reader=req.body?.getReader();
+ if(!reader)return '';
+ let body='',length=0;
+ const decoder=new TextDecoder();
+ try{
+  for(;;){
+   const {done,value}=await reader.read();
+   if(done)return body+decoder.decode();
+   length+=value.byteLength;
+   if(length>128){await reader.cancel();return '';}
+   body+=decoder.decode(value,{stream:true});
+  }
+ }catch{return '';}finally{reader.releaseLock();}
+}
 const page=(status,title,body,headers={})=>new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+escapeHtml(title)+'</title><style>:root{color-scheme:dark}body{background:#121917;color:#eef8f3;font:1rem system-ui;margin:0}main{max-width:32rem;margin:10vh auto;padding:1.5rem}h1{line-height:1.1}dd{margin:0 0 1.25rem}dt{font-weight:bold}button{font:inherit;background:#b4e9ce;color:#111a16;border:0;border-radius:.4rem;padding:.65rem 1rem}</style><main><h1>'+escapeHtml(title)+'</h1>'+body+'</main></html>',{status,headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','referrer-policy':'no-referrer','content-security-policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",'x-content-type-options':'nosniff',...headers}});
 export async function confirmationProbeReview(req,e){
  const url=new URL(req.url),id=url.pathname.slice(probePath.length),d=e.WALTER_QUEUE;
@@ -77,13 +92,15 @@ export async function confirmationProbeReview(req,e){
   return page(200,'Review Walter’s test message','<p>This is a simulation. Approving it will not open WhatsApp or send a message.</p><dl><dt>Recipient</dt><dd>Walter Test Inbox</dd><dt>Message</dt><dd>Walter approval test. Nothing will be sent.</dd></dl><form method="post" action="'+url.pathname+'"><input type="hidden" name="csrf" value="'+nonce+'"><button type="submit">Approve test only</button></form><p>To decline, close this page.</p>',{'set-cookie':probeCookie+'='+nonce+'; Max-Age=300; Secure; HttpOnly; SameSite=Strict; Path=/'});
  }
  if(req.method!=='POST')return page(405,'Method not allowed','',{Allow:'GET, POST'});
- if(req.headers.get('origin')!==url.origin||req.headers.get('sec-fetch-site')!=='same-origin'||req.headers.get('sec-fetch-mode')!=='navigate'||req.headers.get('sec-fetch-user')!=='?1')return page(403,'Open the review link first','<p>Use the approval button on the review page.</p>');
+ // Sites and embedded browsers can omit navigation headers or report a null
+ // Origin under no-referrer. The private identity and matching HttpOnly
+ // SameSite cookie and unguessable form token are checked regardless.
+ const origin=req.headers.get('origin'),site=req.headers.get('sec-fetch-site'),mode=req.headers.get('sec-fetch-mode');
+ if((origin&&origin!=='null'&&origin!==url.origin)||(site&&site!=='same-origin'&&site!=='none')||(mode&&mode!=='navigate'))return page(403,'Open the review link first','<p>Use the approval button on the review page.</p>');
  if(!/^application\/x-www-form-urlencoded(?:;|$)/i.test(req.headers.get('content-type')||''))return page(400,'Invalid approval','');
- const length=Number(req.headers.get('content-length'));
- if(!Number.isInteger(length)||length<1||length>256)return page(400,'Invalid approval','');
  const cookie=req.headers.get('cookie')?.split(';').map(x=>x.trim()).find(x=>x.startsWith(probeCookie+'='))?.slice(probeCookie.length+1);
- const form=await req.formData().catch(()=>null),token=form?.get('csrf');
- if(typeof token!=='string'||!py.test(token)||token!==cookie||Array.from(form.keys()).length!==1)return page(403,'Approval expired','<p>Reopen the review link and try again.</p>');
+ const token=(await shortReviewForm(req)).match(/^csrf=([a-f0-9]{64})$/)?.[1];
+ if(!token||token!==cookie)return page(403,'Approval expired','<p>Reopen the review link and try again.</p>');
  const used=await d.prepare('DELETE FROM walter_confirmation_probe WHERE id=? AND owner=? AND digest=? AND expires>? RETURNING id').bind(id,who,linkProbeMarker,now()).first();
  return used?page(200,'Test approved','<p>Nothing was sent. WhatsApp was not opened. You can return to your chat.</p>',{'set-cookie':probeCookie+'=; Max-Age=0; Secure; HttpOnly; SameSite=Strict; Path=/'}):unavailable();
 }
