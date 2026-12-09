@@ -26,4 +26,8 @@ const v=read({uri:views[0].uri}).contents[0];
 assert.equal(v.mimeType,'text/html;profile=mcp-app');
 assert.match(v.text,/event|isTrusted/);
 assert.match(v.text,/Nothing was sent/);
+assert.equal(read({uri:views[1].uri}).contents[0].mimeType,'text/html+skybridge');
+assert.equal(read({uri:'ui://walter/confirmation-test.html'}).contents[0].mimeType,'text/html;profile=mcp-app');
+assert.equal(read({uri:views[0].uri},{WALTER_WIDGET_ORIGIN:'https://example.invalid'}).contents[0]._meta.ui.domain,'https://example.invalid');
+assert.equal(read({uri:'ui://walter/unknown.html'}),null);
 console.log('Passed owner binding, separate widget ticket, token hash, expiry, and single use. No worker transport.');

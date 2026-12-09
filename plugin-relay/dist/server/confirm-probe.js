@@ -1,5 +1,7 @@
 /** Synthetic in-chat button diagnostic. Never calls a worker or WhatsApp. */
-const uri='ui://walter/confirmation-test.html';
+const uri='ui://walter/confirmation-test-v2.html';
+const legacyUri='ui://walter/confirmation-test-legacy-v2.html';
+const previousUri='ui://walter/confirmation-test.html';
 const py=/^[a-f0-9]{64}$/;
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const enc=new TextEncoder();
@@ -8,7 +10,7 @@ const hash=async s=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-25
 const now=()=>Math.floor(Date.now()/1000);
 const bools={readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false};
 export const confirmationProbeTools=[
- {name:'walter_test_in_chat_confirmation',title:'Test Walter’s in-chat confirmation',description:'Show a synthetic in-chat confirmation card. Use only if the user requests the confirmation button test. No WhatsApp access, permissions changes, or delivery. The user must click the button; do not call the callback yourself.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:bools,_meta:{ui:{resourceUri:uri},'openai/outputTemplate':uri}},
+ {name:'walter_test_in_chat_confirmation',title:'Test Walter’s in-chat confirmation',description:'Show a synthetic in-chat confirmation card. Use only if the user requests the confirmation button test. No WhatsApp access, permissions changes, or delivery. The user must click the button; do not call the callback yourself.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:bools,_meta:{ui:{resourceUri:uri},'openai/outputTemplate':legacyUri}},
  {name:'walter_confirm_test_button',title:'Confirm the synthetic test',description:'Widget-only. Consume one test ticket after the user clicks Confirm test. Never sends a message.',inputSchema:{type:'object',properties:{id:{type:'string',pattern:uuid.source},token:{type:'string',pattern:py.source}},required:['id','token'],additionalProperties:false},annotations:bools,_meta:{ui:{visibility:['app']},'openai/visibility':'private','openai/widgetAccessible':true}}
 ];
 const msg=(state,description,extra)=>({content:[{type:'text',text:description}],structuredContent:{state},...extra});
@@ -62,7 +64,21 @@ button.addEventListener('click',async ev=>{
  }catch{status.textContent='ChatGPT did not complete this test action. Nothing was sent.'}
 });
 </script></html>`;
-export function readConfirmationProbeResource(args){
- return args?.uri===uri?{contents:[{uri,mimeType:'text/html;profile=mcp-app',text:html,_meta:{ui:{prefersBorder:true,csp:{connectDomains:[],resourceDomains:[]}}}}]}:null;
+export const confirmationProbeResources=[
+ {uri,name:'Walter confirmation test',mimeType:'text/html;profile=mcp-app'},
+ {uri:legacyUri,name:'Walter confirmation test (compatibility)',mimeType:'text/html+skybridge'},
+];
+export function readConfirmationProbeResource(args,e={}){
+ const id=args?.uri===previousUri?uri:args?.uri;
+ const res=confirmationProbeResources.find(x=>x.uri===id);
+ if(!res)return null;
+ let domain;
+ try {const o=new URL(e.WALTER_WIDGET_ORIGIN||'');if(o.protocol==='https:'&&o.origin===e.WALTER_WIDGET_ORIGIN)domain=o.origin;}catch{}
+ return {contents:[{uri:args.uri,mimeType:res.mimeType,text:html,_meta:{
+  ui:{prefersBorder:true,csp:{connectDomains:[],resourceDomains:[]},...(domain?{domain}:{})},
+  'openai/widgetDescription':'A synthetic confirmation button. Cannot access WhatsApp or send messages.',
+  'openai/widgetPrefersBorder':true,
+  'openai/widgetCSP':{connect_domains:[],resource_domains:[]},
+  ...(domain?{'openai/widgetDomain':domain}:{}),
+ }}]};
 }
-export const confirmationProbeResources=[{uri,name:'Walter confirmation test',mimeType:'text/html;profile=mcp-app'}];

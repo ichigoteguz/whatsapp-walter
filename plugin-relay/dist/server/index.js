@@ -16,7 +16,7 @@ export default {async fetch(request,env) {
   if(method==='server/discover') return reply({supportedVersions:['2026-07-28'],capabilities:{tools:{},...(probe.length?{resources:{}}:{})}});
   if(method==='initialize') return reply({protocolVersion:params?.protocolVersion||'2025-03-26',capabilities:{tools:{},...(probe.length?{resources:{}}:{})},serverInfo:{name:'whatsapp-walter',version:'1.0.0'}});
   if(probe.length&&method==='resources/list')return reply({resources:confirmationProbeResources});
-  if(probe.length&&method==='resources/read'){const view=readConfirmationProbeResource(params);if(view)return reply(view);}
+  if(probe.length&&method==='resources/read'){const view=readConfirmationProbeResource(params,env);if(view)return reply(view);}
   if(method==='tools/call'&&probe.some(t=>t.name===params?.name))return reply(await confirmationProbeCall(request,env,params.name,params.arguments));
   if(method==='tools/list') return reply({tools:[...toolsFor(env),...writeTools(env),...probe]});
   if(method==='notifications/initialized') return new Response(null,{status:202});
