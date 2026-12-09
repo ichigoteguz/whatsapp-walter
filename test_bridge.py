@@ -649,6 +649,41 @@ class ConnectorBrowserWrite(unittest.TestCase):
             finally:
                 chromium.close()
 
+    def test_confirmation_accepts_modern_opaque_outgoing_row(self):
+        from browser import Browser
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            chromium=pw.chromium.launch(headless=True)
+            try:
+                page=chromium.new_page()
+                browser=Browser(Path('/tmp'))
+                browser.page=page
+                browser.select_chat=Mock()
+                browser.require_chat=Mock()
+                page.set_content("""
+                  <div id="main">
+                    <div data-id="ABC0003" data-testid="conv-msg-ABC0003"><span data-testid="selectable-text">Previous text</span></div>
+                    <footer><div contenteditable="true"></div></footer>
+                  </div>
+                  <script>
+                    window.presses=0;
+                    const editor=document.querySelector('[contenteditable]');
+                    editor.addEventListener('keydown', e=>{
+                      if(e.key!=='Enter') return;
+                      e.preventDefault();
+                      window.presses++;
+                      const body=editor.innerText;
+                      editor.textContent='';
+                      document.querySelector('footer').insertAdjacentHTML('beforebegin',
+                        '<div data-id="ABC0004" data-testid="conv-msg-ABC0004"><div data-virtualized><span data-icon="tail-out"></span><div data-testid="msg-container"><div data-pre-plain-text=""><span dir="ltr" data-testid="selectable-text"></span></div><div data-testid="msg-meta"></div></div></div></div>');
+                      document.querySelector('[data-id=ABC0004] [data-testid=selectable-text]').textContent=body;
+                    });
+                  </script>""")
+                browser.send('Sandbox contact','Approved text',None)
+                self.assertEqual(page.evaluate('window.presses'),1)
+            finally:
+                chromium.close()
+
     def test_confirmation_rejects_incoming_or_stale_matching_bubble(self):
         from browser import Browser
         from playwright.sync_api import sync_playwright,TimeoutError
@@ -656,7 +691,7 @@ class ConnectorBrowserWrite(unittest.TestCase):
             chromium=pw.chromium.launch(headless=True)
             try:
                 page=chromium.new_page()
-                for incoming in (False, True):
+                for incoming in ('stale', 'legacy', 'modern', 'quoted'):
                     with self.subTest(incoming=incoming):
                         browser=Browser(Path('/tmp'))
                         browser.page=Mock(wraps=page)
@@ -676,10 +711,12 @@ class ConnectorBrowserWrite(unittest.TestCase):
                               e.preventDefault();
                               window.presses++;
                               editor.textContent='';
-                              if(INCOMING) document.querySelector('footer').insertAdjacentHTML('beforebegin',
-                                '<div class="message-in" data-id="false_new"><span class="selectable-text">Approved text</span></div>');
+                              if(INCOMING!=='stale') document.querySelector('footer').insertAdjacentHTML('beforebegin',
+                                INCOMING==='legacy'
+                                ? '<div class="message-in" data-id="false_new"><span class="selectable-text">Approved text</span></div>'
+                                : '<div data-id="ABC0004"><div data-testid="quoted-message"><span data-icon="tail-out"></span></div><span data-testid="selectable-text">Approved text</span>'+(INCOMING==='modern'?'<span data-icon="tail-in"></span>':'')+'</div>');
                             });
-                          </script>""".replace('INCOMING','true' if incoming else 'false'))
+                          </script>""".replace('INCOMING',repr(incoming)))
                         with self.assertRaises(TimeoutError):
                             browser.send('Sandbox contact','Approved text',None)
                         self.assertEqual(page.evaluate('window.presses'),1)

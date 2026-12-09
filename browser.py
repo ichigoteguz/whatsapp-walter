@@ -1014,12 +1014,21 @@ class Browser:
           const row=rows.at(-1);
           if (!row || rows.length-1<=lastOld) return false;
           const id=row.getAttribute('data-id');
-          if (before.includes(id) || id.startsWith('false_') ||
-              !(id.startsWith('true_') || row.matches('.message-out') || row.querySelector('.message-out'))) return false;
-          const parts=[...row.querySelectorAll('.selectable-text')].filter(e=>
+          // Current WhatsApp builds can use opaque IDs with no direction
+          // prefix and test IDs rather than the old bubble/text classes.
+          const chromeOnly = e => !e.closest('[data-testid*="quoted" i], [data-testid*="reply-preview" i], [data-pre-plain-text]');
+          const marker = selector => [...row.querySelectorAll(selector)].some(chromeOnly);
+          const incoming = id.startsWith('false_') || row.matches('.message-in') ||
+              row.querySelector('.message-in') || marker('[data-icon="tail-in"]');
+          const outgoing = id.startsWith('true_') || row.matches('.message-out') ||
+              row.querySelector('.message-out') || marker('[data-icon="tail-out"]') ||
+              marker('[data-testid="msg-meta"] [data-icon="msg-check"], [data-testid="msg-meta"] [data-icon="msg-dblcheck"], [data-testid="msg-meta"] [aria-label="Sent" i], [data-testid="msg-meta"] [aria-label="Delivered" i], [data-testid="msg-meta"] [aria-label="Read" i]');
+          if (before.includes(id) || incoming || !outgoing) return false;
+          const textSelector='.selectable-text,[data-testid="selectable-text"]';
+          const parts=[...row.querySelectorAll(textSelector)].filter(e=>
             e.getClientRects().length &&
             !e.closest('[data-testid*="quoted" i], [data-testid*="reply-preview" i]') &&
-            !e.parentElement.closest('.selectable-text'));
+            !e.parentElement.closest(textSelector));
           return parts.map(e=>e.innerText).join('\\n').replace(/\\r\\n/g,'\\n')===body.replace(/\\r\\n/g,'\\n');
         }}""",arg={'before':before,'body':body},timeout=9000)
         self.require_chat(name)
