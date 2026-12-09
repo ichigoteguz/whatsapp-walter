@@ -1,6 +1,6 @@
 # Private Walter MCP relay
 
-This is a portable, single-owner reference for reproducing the private ChatGPT integration. The deployed pilot/daily instance has separate configuration and credentials. Keep this Site owner-private; the relay grants no browser, send, or inbox-monitoring tools.
+This is a portable, single-owner reference for reproducing the private ChatGPT integration. The deployed pilot/daily instance has separate configuration and credentials. Keep this Site owner-private; the relay grants no browser or inbox-monitoring tools, and send/reply are off by default.
 
 ## Deploy
 
@@ -23,8 +23,8 @@ This is a portable, single-owner reference for reproducing the private ChatGPT i
    secret-provider-command | docker compose -f compose.yaml -f compose.internal-chrome.yaml -f compose.relay-worker.yaml exec -T bridge python /app/walter-relay/worker/daily.py
    ```
 
-   Replace `secret-provider-command` with your own protected secret retrieval. This foreground check is not a service installer. For daily use, supervise that command under your own login/service account and restart it after Docker restarts. Keep send, reply, and capture switched off for this worker. A trust-validated HTTPS Parakeet server is required. If the platform won't issue compatible private hosting and machine credentials, stick to the local direct API; do not weaken access.
-5. Use the [ChatGPT connection guide and prompts](../docs/chatgpt.md). Start with the status-only request, then one live note and a two-note request. Check oldest-first order and that no reply was sent.
+   Replace `secret-provider-command` with your own protected secret retrieval. This foreground check is not a service installer. For daily use, supervise that command under your own login/service account and restart it after Docker restarts. Keep send, reply, and capture switched off for this worker. Voice transcription requires a trust-validated HTTPS Parakeet service; text-only use does not. If the platform won't issue compatible private hosting and machine credentials, stick to the local direct API; do not weaken access.
+5. Use the [ChatGPT connection guide and prompts](../docs/chatgpt.md). Start with the status-only request. If you enabled text import, test it in one explicitly authorized chat. If you enabled transcription, try one live note and then two, and check oldest-first order. No reply should be sent.
 
 For standalone text imports, update both relay and worker, set **WALTER_TEXT_IMPORT=1** on the relay, and refresh the ChatGPT connector tools. The scoped worker accepts a dedicated **Read messages** key for text-only operation; only enable **Audio** if that key should also authorize voice transcription. See [text-only prompts](../docs/chatgpt.md#import-text-only).
 
