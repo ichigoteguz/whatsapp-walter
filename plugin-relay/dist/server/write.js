@@ -72,8 +72,13 @@ async function box(e,record,row,open=false){
 async function owner(req,e){
  const id=(req.headers.get('oai-authenticated-user-id')||'').trim();
  const email=(req.headers.get('oai-authenticated-user-email')||'').trim().toLowerCase();
- if(!id||id.length>200||email!==e.WALTER_OWNER_EMAIL.trim().toLowerCase())return null;
- if(e.WALTER_OWNER_ID&&id!==e.WALTER_OWNER_ID)return null;
+ if(!id||id.length>200)return null;
+ const emailMatches=email!==''&&email===e.WALTER_OWNER_EMAIL.trim().toLowerCase();
+ const idMatches=Boolean(e.WALTER_OWNER_ID&&id===e.WALTER_OWNER_ID);
+ // An owner-only Sites gateway can supply alternate verified owner claims for
+ // browser and connector requests. All other deployments keep both checks.
+ if(e.WALTER_OWNER_PLATFORM_ALIASES==='1' ? !(emailMatches||idMatches)
+    : (!emailMatches||(e.WALTER_OWNER_ID&&!idMatches)))return null;
  return digest(id);
 }
 async function worker(req,e){
@@ -116,6 +121,7 @@ export async function writeCall(req,e,name,a){
  const keys=['chat','text',...(op==='reply'?['item_id']:[])];
  if(!exactObject(a,keys)||!chatOK(a.chat)||!textOK(a.text)||
     (op==='reply'&&(typeof a.item_id!=='string'||!itemRef.test(a.item_id))))return denied('Specify the exact chat, final text, and verified reply item when replying.');
+ if(e.WALTER_CHATGPT_PILOT_CHAT&&a.chat!==e.WALTER_CHATGPT_PILOT_CHAT)return denied('This chat is outside the current Walter write pilot.');
  const p={chat:a.chat,text:a.text,...(op==='reply'?{item_id:a.item_id}:{})};
  const key=await fingerprint(e,who,{op,...p});
  const before=await d.prepare("SELECT id,state,op,review_required,approved FROM walter_write_jobs WHERE owner=? AND generation=? AND digest=?").bind(who,generation,key).first();

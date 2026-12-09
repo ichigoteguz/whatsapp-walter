@@ -27,6 +27,13 @@ const listed=await entry.fetch(new Request(base+'/mcp',{method:'POST',body:JSON.
 assert((await listed.json()).result.tools.some(t=>t.name==='request_walter_send'));
 assert((await call('request_walter_reply',{...sendReq,item_id:'a'.repeat(32)})).isError);
 assert((await call('request_walter_send',sendReq,ownerReq('attacker'))).isError);
+assert((await call('get_walter_write_status',{request_id:'e'.repeat(8)+'-eeee-eeee-eeee-'+'e'.repeat(12)},ownerReq('user-fixture',''))).isError);
+const ownerAliases={...env,WALTER_OWNER_PLATFORM_ALIASES:'1'};
+const absent={request_id:'e'.repeat(8)+'-eeee-eeee-eeee-'+'e'.repeat(12)};
+assert.equal((await call('get_walter_write_status',absent,ownerReq('user-fixture',''),ownerAliases)).structuredContent.state,'not_found');
+assert.equal((await call('get_walter_write_status',absent,ownerReq('browser-owner-alias'),ownerAliases)).structuredContent.state,'not_found');
+assert((await call('get_walter_write_status',absent,ownerReq('stranger','stranger@example.invalid'),ownerAliases)).isError);
+assert.match((await call('request_walter_send',sendReq,ownerReq(),{...env,WALTER_CHATGPT_PILOT_CHAT:'Different fixture'})).structuredContent.error,/outside/);
 assert((await call('request_walter_send',{...sendReq,approved:true})).isError);
 assert.equal((await op('claim',{},'f'.repeat(64))).status,403);
 const a=(await call('request_walter_send',sendReq)).structuredContent;
