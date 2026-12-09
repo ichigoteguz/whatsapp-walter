@@ -2,47 +2,78 @@
 
 *Another 20-minute voice note has hit the inbox.*
 
-Walter connects your AI to your own linked WhatsApp Web session. It fetches messages and transcribes voice notes **on demand**, without watching your inbox. The ChatGPT connector is read-only by default, with optional, approval-only sending and quoted replies.
-
-## What you can do
-
-- **Import text without media.** Ask the ChatGPT connector for the latest 1–50 text messages in an authorized chat, in WhatsApp order, with sent times when available.
-- **Transcribe only when asked.** Request the latest 1–20 incoming voice notes, optionally with the text between them. Walter uses Parakeet and returns the notes oldest first. “Latest” can include notes you’ve already seen.
-- **Draft, send, or quote a message.** Edit a draft in ChatGPT. With write access enabled, approve the final text before Walter sends it. A quoted reply to a voice note does not require downloading or transcribing it.
-- **Use another AI client.** The private HTTP API supports recent messages and scoped access to attachments, transcription, sending, and replying. Its limits and item IDs differ from the ChatGPT connector’s.
-
-Opening a chat can mark it as read. Drafting in ChatGPT alone does not open WhatsApp or send anything.
+Walter connects an AI to **your own WhatsApp Web session**. Ask for recent texts or voice-note transcripts when you need them. Walter does not watch your inbox. Sending is off unless you set it up.
 
 ![Walter, with his voice note on a tray](walter-icon.png)
 
+## Choose how to set it up
+
+- **Install it yourself:** Follow the steps below. Start with text; you don’t need transcription software or a ChatGPT connector to get Walter running.
+- **Have an AI install it:** Give an AI that can run commands on your computer the [AI installation guide](docs/ai-install.md). You’ll still create your own passkey and scan the WhatsApp QR code.
+
+Copy this into your AI assistant:
+
+> Install WhatsApp Walter on this computer from https://github.com/ichigoteguz/whatsapp-walter. Follow docs/ai-install.md. Start with the local, read-only setup. Ask me only for steps I need to do myself. Don’t read or send any WhatsApp messages during setup.
+
 ## Install the local bridge
 
-Requirements: Docker with Compose v2, an existing WhatsApp account and phone, and an HTTPS Parakeet/Gradio service if you want transcription. Keep the dashboard and API on loopback or on an authenticated private HTTPS/VPN path.
+### 1. Get Docker and the Walter files
 
-1. Clone this repository into a folder on the Docker host, then copy `.env.example` to `.env`. The default dashboard origin is `http://localhost:8790`. If you change the port or private HTTPS hostname, set `WA_BASE_URL` to match **before** creating your passkey. Don't expose the Docker port directly to the internet.
-2. Start the recommended windowless Chrome setup. On Windows, run `./scripts/start-walter.ps1` from PowerShell 7 to pass through the host timezone automatically. On Linux, set the [host timezone](#timezone) before running this command from the repository root:
+- Install and open [Docker Desktop](https://docs.docker.com/get-started/get-docker/) on Windows or Mac. On Linux, use Docker Desktop or [Docker Engine](https://docs.docker.com/engine/install/) with [Docker Compose v2](https://docs.docker.com/compose/install/linux/).
+- On this GitHub page, click **Code → Download ZIP**, then extract it to a folder you can find. [GitHub’s download guide](https://docs.github.com/en/repositories/working-with-files/using-files/downloading-source-code-archives) shows where to find it. If you already use Git, cloning is fine too.
+- Open a terminal in the extracted folder, the one containing `compose.yaml`. The default setup does not require an `.env` file. For custom settings, copy `.env.example` to `.env` and edit the copy.
 
-   ```sh
-   docker compose -f compose.yaml -f compose.internal-chrome.yaml up -d --build bridge
-   ```
+### 2. Start Walter
 
-   It runs Chrome inside a virtual display. The browser does not need a desktop window. The base Compose file alone uses the default Playwright browser; don't combine the internal and external Chrome overrides.
-3. On the host, open `http://localhost:8790/`. Retrieve the one-time setup key **locally**:
+**Windows on an Intel or AMD PC:** If you have [PowerShell 7](https://learn.microsoft.com/en-us/powershell/scripting/install/installing-powershell-on-windows), run this from the Walter folder. It also picks up your Windows timezone:
+
+```powershell
+./scripts/start-walter.ps1
+```
+
+**Intel/AMD Linux, or Windows without PowerShell 7:** Run this instead. It uses Chrome inside Docker, so no browser window needs to stay open:
+
+```sh
+docker compose -f compose.yaml -f compose.internal-chrome.yaml up -d --build bridge
+```
+
+**Apple Silicon and other ARM hosts:** The bundled Google Chrome option is x86-64 only. If Docker supports the base image on your platform, you can try Walter’s built-in Playwright browser with `docker compose up -d --build bridge`. A successful build does not guarantee WhatsApp linking on your platform. Keep using the same startup option for later commands and upgrades.
+
+The first build can take a few minutes. When it finishes, open [the Walter dashboard](http://localhost:8790/) in a browser **on the computer running Docker**.
+
+### 3. Create your passkey and link WhatsApp
+
+1. Get the one-time setup key in your local terminal. If you used the base browser above, omit `-f compose.yaml -f compose.internal-chrome.yaml`:
 
    ```sh
    docker compose -f compose.yaml -f compose.internal-chrome.yaml exec -T bridge cat /data/admin-token
    ```
 
-   Use it only to create the dashboard passkey. Do not paste it into an AI chat. Use the same dashboard origin for future sign-ins.
-4. Open the full WhatsApp login page from Walter. On your phone, go to **Linked devices → Link a device** and scan the QR. Keep that tab private. When linked, a normal container restart should preserve the browser data volume. Never use `docker compose down -v` for a routine restart. Phone-number/SMS pairing is not supported by this build.
-5. In the dashboard, set your HTTPS transcription URL. The default Gradio API name is `/transcribe`; set `ASR_API` if yours differs. The service must be reachable from inside Docker, where `localhost` refers to the container. Use certificate verification; for a private CA, set `ASR_CA_HOST` to the exact hostname and install the trusted CA as `/data/asr-ca.pem` in the private volume.
+2. Enter the key into Walter’s dashboard to create your passkey. **Don’t paste the key into an AI chat.** Use the same dashboard address next time.
+3. Click **Show WhatsApp login page**. On your phone, open WhatsApp → **Linked devices → Link a device**, then scan the QR code displayed on your computer. If it expires, show a fresh one. [WhatsApp’s linked-device help](https://faq.whatsapp.com/378279804439436/) covers phone-side steps. Keep the QR private. This build does not support SMS pairing.
+4. Click **Refresh connection status** to confirm it’s linked. Nothing is sent by linking. Walter keeps the linked browser profile in a Docker volume, so a normal restart doesn’t require pairing again.
 
-### Connect an AI
+### 4. Connect your AI
 
-- **ChatGPT:** [Private connector setup and copy-ready prompts](docs/chatgpt.md). Each install connects to its own private relay. You don't paste a Walter admin key or agent key into ChatGPT.
-- **Other AI clients:** [Agent instructions](docs/agent-usage.md), [HTTP API reference](API.md), and [read-only OpenAPI description](docs/walter-openapi.json). The direct HTTP API works for clients that can reach the bridge over a private route. It uses a separate, revocable agent token.
+| If you want to use… | Start here |
+| --- | --- |
+| **An AI with command or HTTP access to your computer** | Issue a **Read messages and transcripts** key for one named test chat under **Agent keys** in Walter. Use the [agent usage guide](docs/agent-usage.md). Keep the key in the client’s secret storage, not in a prompt. |
+| **ChatGPT with Walter as a selectable app** | Follow the [private ChatGPT connector guide](docs/chatgpt.md) and [relay setup](plugin-relay/README.md). This is a separate setup, not included in the Docker quick start. Running ChatGPT on the same PC does not give normal ChatGPT chats access to localhost. |
+| **Another developer tool or client** | Use the [HTTP API reference](API.md) and [read-only OpenAPI schema](docs/walter-openapi.json) over a private route. |
 
-### Send and reply from ChatGPT (optional)
+For your first check, ask for **connection status only**; that doesn’t open a chat. Opening a real conversation can mark it read, so approve a read test only when you're ready.
+
+## Add voice-note transcription (optional)
+
+Walter doesn’t install a speech model. To transcribe voice notes, it needs an HTTPS transcription service reachable from inside Docker. [NVIDIA’s Parakeet model page](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) explains the speech model. [Gradio’s API guide](https://www.gradio.app/guides/view-api-page) explains how to inspect the callable endpoint on a Gradio app. The model page alone isn’t a service URL.
+
+1. In your Gradio service’s **Use via API** page, check that it accepts an uploaded audio file and returns one plain-text transcript. Walter defaults to `/transcribe`; if yours has a different API name, set `ASR_API` in `.env` and start Walter again with the same Compose options.
+2. In Walter’s dashboard, enter the service’s **HTTPS Parakeet URL** and save. Use the service’s base URL, not the API path. From inside Docker, `localhost` points back to the Walter container, not to the computer running Parakeet. Keep certificate verification enabled. For a private certificate authority, use the [troubleshooting notes below](#troubleshooting-and-upgrades).
+3. Enable **Download and transcribe voice notes** only for the agent that needs it. Test one note from a chat you’re comfortable opening. In the configured ChatGPT connector you can ask for 1–20 latest incoming voice notes and the text between them. Repeating “latest” can return notes you’ve already seen.
+
+Text-only imports in the configured ChatGPT connector can fetch the latest 1–50 text messages, with original sent times when available. These limits are for the connector, not the direct API.
+
+## Send and reply from ChatGPT (optional)
 
 Configure the [private relay and worker](plugin-relay/README.md#optional-chatgpt-send-and-reply-drafts) before enabling writes. In the Walter dashboard, enable the desired operation under **On-demand settings** and issue a dedicated **ChatGPT write key**. **Send** starts a new message; **Reply** quotes a verified message in the same chat. They’re separate grants for explicitly named chats. **All chats** is a read scope, not permission to write. Keep the keys on your host, not in ChatGPT or Git.
 
@@ -51,34 +82,15 @@ Configure the [private relay and worker](plugin-relay/README.md#optional-chatgpt
 3. If private review links are enabled, review the recipient and exact text on the read-only review page, then approve. Otherwise, use Walter’s local **Outbox**. If the spacing or wording is wrong, return to ChatGPT and request a replacement before approving. Walter does not reformat approved text.
 4. Check the existing request’s status. Approval is not proof the message was sent. If Walter reports an unknown outcome, check WhatsApp before retrying. Walter never automatically resends an uncertain message.
 
-### Timezone
 
-The Docker browser uses the host's IANA timezone from `WA_HOST_TIMEZONE`
-(or `TZ` if supplied). Docker Desktop runs in a VM, so start Walter with
-`./scripts/start-walter.ps1` from PowerShell 7 on Windows to detect the Windows
-timezone automatically. On Linux, pass the host's timezone when starting
-Compose (for example, `export TZ="$(timedatectl show -p Timezone --value)"` on
-systemd hosts). An unconfigured UTC container falls back to UTC.
+## Troubleshooting and upgrades
 
-In **On-demand settings → Message timezone override**, leave the field blank
-to use the host, or choose a timezone such as `America/New_York`. Saving
-reopens Walter's browser with the same linked profile and applies the zone to
-future requests. Displayed message timestamps include the selected zone;
-Walter leaves missing timestamps absent. The legacy external Chrome helper
-uses its Windows timezone and does not have an override.
+- **Dashboard won’t open:** Make sure Docker is running, then run `docker compose ps` from the Walter folder to check the bridge. If 8790 is already in use, set `BRIDGE_PORT` and the matching `WA_BASE_URL` in `.env` **before** creating your passkey.
+- **QR pairing or downloading fails:** Show a fresh QR and use WhatsApp’s **Linked devices** scanner. If a voice note has no available download, Walter reports that instead of playing it or substituting another note.
+- **Transcription fails:** Check the HTTPS address, Gradio API name, and network access from the Walter container. For a private CA, set `ASR_CA_HOST` to the exact service hostname and install its trusted CA certificate as `/data/asr-ca.pem` in Walter’s private Docker volume.
+- **Message time is wrong:** In **On-demand settings → Message timezone override**, choose an IANA timezone such as `America/New_York`. Blank uses the host zone supplied at startup. The Windows launcher detects it; on Linux set `TZ` or `WA_HOST_TIMEZONE` before starting Compose. An unconfigured container falls back to UTC. The legacy external Chrome helper uses Windows time and does not support the override.
+- **Upgrading:** Keep the same folder (or Compose project name), settings, browser mode, Docker volume and dashboard address. Update the files and rerun your original startup command. Don’t use `docker compose down -v` for a normal restart or upgrade: it deletes stored data.
 
-### Upgrade and troubleshoot
+Walter works on demand. It doesn’t need a watchdog or inbox polling, but your computer and Docker must be running to answer a request. Keep the dashboard on localhost or behind an authenticated private HTTPS/VPN connection. Never publish the Docker port directly.
 
-Use the same Compose files, project name, volumes, and dashboard origin as your existing install. First update files, then rerun the build/start command above. Do not copy a logged-in browser profile across browser runtimes. The external Windows Chrome helper is an optional legacy path, not required for a new installation.
-
-The worker processes requests only when called. No inbox polling or always-on watchdog is required. The host and Docker must be reachable when a request arrives; Walter cannot wake a sleeping or powered-off host.
-
-If startup fails, check `docker compose ... ps`, then open the dashboard. If asked to relink, use the normal WhatsApp linked-device QR flow. If a note is absent or a download is unavailable, report that rather than selecting unrelated media or playing the note to force retrieval. Check reachability and TLS from the container if transcription fails.
-
-The Docker build runs the automated bridge and browser-fixture tests. The private installation has completed live voice-note transcription and an approved self-send through regular ChatGPT. WhatsApp Web changes can still interrupt a download or prevent a quoted reply from being confirmed; the dashboard and request status are the places to check. The portable reference is not a turnkey hosted service and does not include that installation's credentials, database, browser profile, private endpoints, or transcripts.
-
-[Character sheet](docs/art/Walter-mascot-character-sheet.png)
-
-## Contributing safely
-
-Use synthetic fixtures and review the [release privacy checklist](docs/release-privacy.md) before pushing changes.
+[Character sheet](docs/art/Walter-mascot-character-sheet.png) · [Contributing and release privacy](docs/release-privacy.md)
