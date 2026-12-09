@@ -987,15 +987,39 @@ class Browser:
         if editor.count()!=1 or editor.inner_text().strip():
             raise UIError('Composer unavailable or contains a draft')
         editor.fill(body)
-        # Treat outcome as unknown if the UI does not confirm; never retry automatically.
-        old=self.page.locator('#main .message-out .selectable-text').count()
+        # Snapshot message identities, not DOM counts, which can stay constant
+        # when WhatsApp virtualizes older bubbles as a new one appears.
+        read_rows = r"""root => [...root.querySelectorAll('[data-id]')].filter(row =>
+          !row.parentElement.closest('[data-id]') &&
+          /^[A-Za-z0-9_@.:+\-]{1,300}$/.test(row.getAttribute('data-id') || '') &&
+          row.getClientRects().length)
+        """
+        before = self.page.locator('#main').evaluate(
+            f'root => ({read_rows})(root).map(row => row.getAttribute("data-id"))')
         self.require_chat(name)
         if editor.inner_text().replace('\r\n','\n')!=body.replace('\r\n','\n'):
             raise UIError('Composer does not contain the exact approved text')
         if reply_id and preview.count()!=1:
             raise UIError('Quoted reply preview disappeared before sending')
         editor.press('Enter')
-        self.page.wait_for_function("""({old,body}) => {
-            const e=[...document.querySelectorAll('#main .message-out .selectable-text')];
-            return e.length>old && e.at(-1).innerText.trim()===body.trim();
-        }""",arg={'old':old,'body':body},timeout=6000)
+        # A cleared composer alone is not proof. Require a new outgoing row
+        # with the exact body. Never click or send a second time on timeout.
+        self.page.wait_for_function(f"""({{before,body}}) => {{
+          const root=document.querySelector('#main');
+          const editor=root?.querySelector('footer [contenteditable="true"]');
+          if (!editor || editor.innerText.trim()) return false;
+          const rows=({read_rows})(root);
+          const lastOld=rows.findLastIndex(row=>before.includes(row.getAttribute('data-id')));
+          if (before.length && lastOld<0) return false;
+          const row=rows.at(-1);
+          if (!row || rows.length-1<=lastOld) return false;
+          const id=row.getAttribute('data-id');
+          if (before.includes(id) || id.startsWith('false_') ||
+              !(id.startsWith('true_') || row.matches('.message-out') || row.querySelector('.message-out'))) return false;
+          const parts=[...row.querySelectorAll('.selectable-text')].filter(e=>
+            e.getClientRects().length &&
+            !e.closest('[data-testid*="quoted" i], [data-testid*="reply-preview" i]') &&
+            !e.parentElement.closest('.selectable-text'));
+          return parts.map(e=>e.innerText).join('\\n').replace(/\\r\\n/g,'\\n')===body.replace(/\\r\\n/g,'\\n');
+        }}""",arg={'before':before,'body':body},timeout=9000)
+        self.require_chat(name)

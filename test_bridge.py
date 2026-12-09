@@ -606,6 +606,86 @@ class AgentKeyDashboard(unittest.TestCase):
 
 
 class ConnectorBrowserWrite(unittest.TestCase):
+    def test_confirmation_tracks_new_outgoing_message_not_bubble_count(self):
+        from browser import Browser
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            chromium=pw.chromium.launch(headless=True)
+            try:
+                page=chromium.new_page()
+                browser=Browser(Path('/tmp'))
+                browser.page=page
+                browser.select_chat=Mock()
+                browser.require_chat=Mock()
+                page.set_content("""
+                  <div id="main">
+                    <div class="message-out" data-id="true_old"><span class="selectable-text">Discarded</span></div>
+                    <div class="message-out" data-id="true_previous"><span class="selectable-text">Approved text</span></div>
+                    <footer><div contenteditable="true"></div></footer>
+                  </div>
+                  <script>
+                    let presses=0;
+                    const editor=document.querySelector('[contenteditable]');
+                    editor.addEventListener('keydown', e=>{
+                      if(e.key!=='Enter') return;
+                      e.preventDefault();
+                      presses++;
+                      const body=editor.innerText;
+                      editor.textContent='';
+                      document.querySelector('[data-id=true_old]').remove();
+                      const row=document.createElement('div');
+                      row.className='message-out';
+                      row.dataset.id='true_new';
+                      const text=document.createElement('span');
+                      text.className='selectable-text';
+                      text.textContent=body;
+                      row.append(text);
+                      document.querySelector('footer').before(row);
+                    });
+                  </script>""")
+                browser.send('Sandbox contact','Approved text',None)
+                self.assertEqual(page.evaluate('presses'),1)
+                self.assertEqual(page.locator('.message-out').count(),2)
+            finally:
+                chromium.close()
+
+    def test_confirmation_rejects_incoming_or_stale_matching_bubble(self):
+        from browser import Browser
+        from playwright.sync_api import sync_playwright,TimeoutError
+        with sync_playwright() as pw:
+            chromium=pw.chromium.launch(headless=True)
+            try:
+                page=chromium.new_page()
+                for incoming in (False, True):
+                    with self.subTest(incoming=incoming):
+                        browser=Browser(Path('/tmp'))
+                        browser.page=Mock(wraps=page)
+                        browser.page.wait_for_function.side_effect=lambda script,**args: page.wait_for_function(script,arg=args['arg'],timeout=500)
+                        browser.select_chat=Mock()
+                        browser.require_chat=Mock()
+                        page.set_content("""
+                          <div id="main">
+                            <div class="message-out" data-id="true_old"><span class="selectable-text">Approved text</span></div>
+                            <footer><div contenteditable="true"></div></footer>
+                          </div>
+                          <script>
+                            window.presses=0;
+                            const editor=document.querySelector('[contenteditable]');
+                            editor.addEventListener('keydown', e=>{
+                              if(e.key!=='Enter') return;
+                              e.preventDefault();
+                              window.presses++;
+                              editor.textContent='';
+                              if(INCOMING) document.querySelector('footer').insertAdjacentHTML('beforebegin',
+                                '<div class="message-in" data-id="false_new"><span class="selectable-text">Approved text</span></div>');
+                            });
+                          </script>""".replace('INCOMING','true' if incoming else 'false'))
+                        with self.assertRaises(TimeoutError):
+                            browser.send('Sandbox contact','Approved text',None)
+                        self.assertEqual(page.evaluate('window.presses'),1)
+            finally:
+                chromium.close()
+
     def test_send_refuses_composer_text_drift(self):
         from browser import Browser, UIError
         browser=Browser(Path('/tmp'))
