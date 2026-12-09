@@ -111,3 +111,12 @@ linking flow. Pause the watchdog before intentionally taking the bridge offline.
 Pass `-RespectStoppedBridge` on an on-demand host to leave a stopped bridge
 stopped. It still recovers the worker while the bridge is running. The option
 does not wake a stopped bridge when a request arrives.
+
+### Exact spacing for outgoing drafts
+
+Show each outgoing WhatsApp draft in a plain-text code block so the user can
+see and copy the actual line breaks. Use only the block contents as the
+send/reply tool's `text`, without the fences. Use a single blank line between
+paragraphs unless the user requests different spacing. The review page shows
+the exact text and flags consecutive blank lines; Walter never reformats an
+approved draft. If the preview looks wrong, request a replacement before approving.
