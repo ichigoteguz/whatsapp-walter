@@ -1,0 +1,256 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Walter read-only agent API",
+    "version": "1.0.0",
+    "description": "Use an owner-authorized private Walter instance. Never send an agent token to a different origin."
+  },
+  "servers": [
+    {
+      "url": "http://localhost:8790",
+      "description": "Local Docker host only. Replace with the operator-approved private origin when remote."
+    }
+  ],
+  "security": [
+    {
+      "walterAgent": []
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "walterAgent": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Revocable scoped agent key, not the admin or relay key."
+      }
+    }
+  },
+  "paths": {
+    "/v1/chats": {
+      "get": {
+        "operationId": "getWalterChatScopes",
+        "description": "Inspect the key's scope without opening a chat.",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Authorization, validation, browser, or service error."
+          }
+        }
+      }
+    },
+    "/v1/chats/search": {
+      "get": {
+        "operationId": "searchWalterChats",
+        "description": "Resolve permitted chat names without opening them.",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Authorization, validation, browser, or service error."
+          }
+        },
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 10
+            }
+          }
+        ]
+      }
+    },
+    "/v1/messages": {
+      "post": {
+        "operationId": "getWalterRecentMessages",
+        "description": "Visible recent messages, oldest first. Each message has an item ID, kind, direction and optional text. Opening a chat may mark it read.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "chat": {
+                    "type": "string"
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 25,
+                    "default": 10
+                  },
+                  "allow_read_receipt": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ],
+                    "description": "Owner explicitly accepts a possible read receipt."
+                  }
+                },
+                "required": [
+                  "chat",
+                  "allow_read_receipt"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Authorization, validation, browser, or service error."
+          }
+        }
+      }
+    },
+    "/v1/items/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getWalterItem",
+        "description": "Poll one existing item. State, transcript and source metadata are returned without opening WhatsApp.",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Authorization, validation, browser, or service error."
+          }
+        }
+      }
+    },
+    "/v1/items/{id}/transcribe": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "transcribeWalterVoice",
+        "description": "Start one scoped transcription. Poll the existing item; do not resubmit.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "allow_read_receipt": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ],
+                    "description": "Owner explicitly accepts a possible read receipt."
+                  }
+                },
+                "required": [
+                  "allow_read_receipt"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Ready, with raw transcript"
+          },
+          "202": {
+            "description": "Pending; use getWalterItem"
+          },
+          "default": {
+            "description": "Authorization, validation, browser, or service error."
+          }
+        }
+      }
+    },
+    "/v1/items/{id}/media": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "downloadWalterMedia",
+        "description": "Download one scoped attachment (up to 25 MiB). May mark the chat read.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "allow_read_receipt": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ],
+                    "description": "Owner explicitly accepts a possible read receipt."
+                  }
+                },
+                "required": [
+                  "allow_read_receipt"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Attachment",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Authorization, validation, browser, or service error."
+          }
+        }
+      }
+    }
+  }
+}

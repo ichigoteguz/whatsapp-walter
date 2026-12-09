@@ -1,0 +1,8 @@
+services:
+  bridge:
+    environment:
+      WA_HOST_BROWSER_IPC: /walter-ipc
+    volumes:
+      - type: bind
+        source: ./.walter-ipc
+        target: /walter-ipc

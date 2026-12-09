@@ -1,0 +1,804 @@
+import hashlib
+import json
+import secrets
+import tempfile
+import time
+import unittest
+from unittest.mock import Mock, patch
+from pathlib import Path
+import bridge as b
+
+class Policy(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        b.P=Path(self.tmp.name)
+        b.ADMIN=b.init()
+        self.http=b.app.test_client()
+        self.local='http://localhost:8790'
+        self.admin={'Origin':self.local}
+        cookie=secrets.token_urlsafe(32)
+        b.ADMIN_SESSIONS.clear()
+        b.ADMIN_SESSIONS[hashlib.sha256(cookie.encode()).digest()]=(self.local,time.monotonic()+600)
+        self.http.set_cookie(b.ADMIN_COOKIE,cookie,path='/admin')
+        self.assertEqual(self.http.post('/admin/settings',headers=self.admin,base_url=self.local,json={'chat':'Sandbox contact'}).status_code,200)
+        r=self.http.post('/admin/agents',headers=self.admin,base_url=self.local,json={'label':'test','ops':['read','send','reply']})
+        self.assertEqual(r.status_code,201)
+        self.agentid=r.json['id']
+        self.agent={'Authorization':'Bearer '+r.json['token'],'Idempotency-Key':'fixture-key-1'}
+
+    def send(self,chat='Sandbox contact',text='Hello'):
+        return self.http.post('/v1/send',json={'chat':chat,'text':text},headers=self.agent)
+
+    def config(self,**settings):
+        self.assertEqual(self.http.post('/admin/settings',headers=self.admin,base_url=self.local,json=settings).status_code,200)
+
+    def test_off_default_and_wrong_chat(self):
+        self.assertEqual(self.send().status_code,403)
+        self.config(send='auto')
+        self.assertEqual(self.send(chat='Other').status_code,403)
+
+    def test_approval_dedup_reply_scope_revoke(self):
+        self.config(send='approve')
+        x=self.send()
+        self.assertEqual(x.status_code,202)
+        self.assertEqual(self.send().json['id'],x.json['id'])
+        self.assertEqual(self.send(text='different').status_code,409)
+        self.assertEqual(x.json['state'],'pending')
+        mock=Mock()
+        b.dispatch(mock)
+        mock.send.assert_not_called()
+        self.http.post('/admin/sends/'+x.json['id']+'/approve',headers=self.admin,base_url=self.local)
+        self.http.delete('/admin/agents/'+self.agentid,headers=self.admin,base_url=self.local)
+        b.dispatch(mock)
+        mock.send.assert_not_called()
+
+    def test_mode_downgrade_and_disable(self):
+        self.config(send='auto')
+        x=self.send()
+        self.assertEqual(x.json['state'],'queued')
+        self.config(send='approve')
+        self.assertEqual(self.http.get('/v1/sends/'+x.json['id'],headers=self.agent).json['state'],'pending')
+        self.config(send='off')
+        self.assertEqual(self.http.get('/v1/sends/'+x.json['id'],headers=self.agent).json['state'],'cancelled')
+
+    def test_admin_auth_and_origin(self):
+        self.assertEqual(b.app.test_client().get('/admin/status',headers=self.agent).status_code,401)
+        self.assertEqual(self.http.post('/admin/qr',base_url=self.local,headers=self.admin|{'Origin':'https://other.example'}).status_code,403)
+        self.assertEqual(b.app.test_client().post('/admin/login-image',base_url=self.local,headers=self.admin|self.agent).status_code,401)
+        self.assertEqual(self.http.post('/admin/login-image',base_url=self.local,headers=self.admin|{'Origin':'https://other.example'}).status_code,403)
+        with patch.object(b,'HOST_BROWSER_IPC',None), patch.object(b,'browser_call',return_value=({'value':'fixture'},200)) as queued:
+            result=self.http.post('/admin/login-image',base_url=self.local,headers=self.admin)
+            self.assertEqual(result.status_code,200)
+            self.assertEqual(result.json,{'value':'fixture'})
+            self.assertEqual(result.headers['Cache-Control'],'no-store')
+            queued.assert_called_once_with('login_image')
+
+    def test_browser_session_and_logout(self):
+        self.assertEqual(self.http.get('/admin/status',base_url=self.local).status_code,200)
+        self.assertEqual(self.http.get('/v1/events',base_url=self.local).status_code,401)
+        self.assertEqual(self.http.post('/admin/settings',base_url=self.local,json={}).status_code,403)
+        self.assertEqual(self.http.post('/admin/settings',base_url=self.local,headers={'Origin':'http://localhost:8765'},json={}).status_code,403)
+        self.assertEqual(self.http.delete('/admin/session',base_url=self.local,headers=self.admin).status_code,200)
+        self.assertEqual(self.http.get('/admin/status',base_url=self.local).status_code,401)
+
+    def test_setup_key_is_not_a_login(self):
+        client=b.app.test_client()
+        headers=self.admin|{'Authorization':'Bearer '+b.ADMIN}
+        self.assertEqual(client.get('/admin/status',base_url=self.local,headers=headers).status_code,401)
+        self.assertEqual(client.post('/admin/session',base_url=self.local,headers=headers,json={}).status_code,405)
+        self.assertEqual(client.post('/admin/passkey/setup',base_url=self.local,headers=self.admin).status_code,401)
+        self.assertEqual(client.post('/admin/passkey/setup',base_url=self.local,headers=headers).status_code,200)
+
+    def test_ambiguous_send_not_retried(self):
+        self.config(send='auto')
+        x=self.send()
+        mock=Mock()
+        mock.send.side_effect=RuntimeError('unclear')
+        b.dispatch(mock)
+        b.dispatch(mock)
+        self.assertEqual(mock.send.call_count,1)
+        self.assertEqual(self.http.get('/v1/sends/'+x.json['id'],headers=self.agent).json['state'],'unknown')
+
+
+class DedicatedChrome(unittest.TestCase):
+    def test_local_status_and_expired_send(self):
+        from host_browser import HostBrowser, atomic_json, get_json, serve_one
+        import threading
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            browser = Mock()
+            browser.status.return_value = 'relink_required'
+            stop = threading.Event()
+            def loop():
+                while not stop.is_set():
+                    if not serve_one(root, browser):
+                        stop.wait(.01)
+            worker = threading.Thread(target=loop)
+            worker.start()
+            try:
+                self.assertEqual(HostBrowser(root).status(), 'relink_required')
+            finally:
+                stop.set()
+                worker.join(timeout=3)
+            send = 'a'*32
+            atomic_json(root/f'req-{send}.json',
+                        {'op':'send','args':['Pilot','Hello',None],'deadline':time.time()-1})
+            self.assertTrue(serve_one(root,browser))
+            self.assertIs(get_json(root/f'res-{send}.json')['ok'],False)
+            browser.send.assert_not_called()
+            self.assertFalse(serve_one(root,browser))
+
+    def test_unsupported_browser_op_is_denied(self):
+        from host_browser import atomic_json, get_json, serve_one
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            ident = 'b'*32
+            browser = Mock()
+            atomic_json(root/f'req-{ident}.json',
+                        {'op':'start','args':[],'deadline':time.time()+5})
+            self.assertTrue(serve_one(root,browser))
+            self.assertIs(get_json(root/f'res-{ident}.json')['ok'],False)
+            self.assertEqual(browser.mock_calls, [])
+
+class VoicePilot(unittest.TestCase):
+    def test_never_backfills_on_missing_or_duplicated_anchor(self):
+        from voice_pilot import after_anchor
+        old={'id':'old','voice':True}
+        anchor={'id':'baseline','voice':True}
+        fresh={'id':'next','voice':True}
+        self.assertEqual(after_anchor([old,anchor,fresh],'baseline'),[fresh])
+        self.assertEqual(after_anchor([old,anchor],'baseline'),[])
+        self.assertIsNone(after_anchor([old,fresh],'baseline'))
+        self.assertIsNone(after_anchor([old,anchor,anchor,fresh],'baseline'))
+
+class DashboardPrivacy(Policy):
+    def test_latest_dashboard_metadata_without_message_contents(self):
+        for url in ('/admin/dashboard',):
+            unauth=b.app.test_client().get(url,base_url=self.local)
+            self.assertEqual(unauth.status_code,401)
+        with b.db() as c:
+            c.execute("INSERT INTO items(id,chat,source,body,kind,transcript,state,created) VALUES(?,?,?,?,?,?,?,?)",
+              ('dash-test','private-name','private-source','private-body','voice','private-transcript','ready',123))
+            b.event(c,'item.transcript','dash-test','private-name')
+        r=self.http.get('/admin/dashboard',base_url=self.local)
+        self.assertEqual(r.status_code,200)
+        self.assertEqual(r.json['note']['created'],123)
+        self.assertEqual(r.json['note']['state'],'ready')
+        self.assertIsInstance(r.json['last_transcribed'],int)
+        for secret in ('private-name','private-body','private-source','private-transcript','dash-test'):
+            self.assertNotIn(secret,r.get_data(as_text=True))
+
+    def test_connector_access_passkey_bound_scope_only(self):
+        path='/admin/chatgpt-access'
+        self.assertEqual(b.app.test_client().get(path,base_url=self.local).status_code,401)
+        with tempfile.TemporaryDirectory() as root:
+            marker=Path(root)/'connector.json'
+            with patch.object(b,'CONNECTOR_RUNTIME',marker):
+                marker.write_text(json.dumps({'mode':'pilot','chat':'Fixture A'}))
+                self.assertEqual(self.http.get(path,base_url=self.local).json['chats'],['Fixture A'])
+                req=lambda **p:self.http.put(path,headers=self.admin,base_url=self.local,json=p)
+                self.assertEqual(req(chats=[],all_chats=True).status_code,409)
+                r=self.http.post('/admin/agents',headers=self.admin,base_url=self.local,
+                    json={'label':'Connector test','ops':['read','audio'],'chats':['Fixture A']})
+                self.assertEqual(r.status_code,201)
+                marker.write_text(json.dumps({'mode':'scoped','agent_id':r.json['id']}))
+                self.assertEqual(req(chats=['Fixture B'],all_chats=False).json['chats'],['Fixture B'])
+                self.assertTrue(req(chats=[],all_chats=True).json['all_chats'])
+                self.assertEqual(req(chats=[],all_chats=False).json['chats'],[])
+                self.assertEqual(req(chats=[],all_chats=True,reply=True).status_code,400)
+                self.assertEqual(self.http.get(path,base_url=self.local).json['reply'],'unavailable')
+
+class OnDemand(Policy):
+    def allow(self, ops, chats=None):
+        r=self.http.post('/admin/agents',headers=self.admin,base_url=self.local,
+            json={'label':'agent','ops':ops,**({'chats':chats} if chats is not None else {})})
+        self.assertEqual(r.status_code,201)
+        return {'Authorization':'Bearer '+r.json['token']}
+
+    def fetch(self, headers, chat='Sandbox contact', receipt=True, limit=10):
+        return self.http.post('/v1/messages',headers=headers,
+            json={'chat':chat,'allow_read_receipt':receipt,'limit':limit})
+
+    def test_denied_before_browser_and_no_capture(self):
+        r=self.http.post('/admin/settings',headers=self.admin,base_url=self.local,json={'capture':True})
+        self.assertEqual(r.status_code,409)
+        with patch.object(b,'browser_call') as browser:
+            self.assertEqual(self.fetch({},receipt=True).status_code,401)
+            self.assertEqual(self.fetch(self.agent,chat='Other').status_code,403)
+            self.assertEqual(self.fetch(self.agent,receipt=False).status_code,400)
+            self.assertEqual(self.fetch(self.agent,limit=100).status_code,400)
+            browser.assert_not_called()
+
+    def test_recent_ids_and_per_key_multi_chat_scope(self):
+        headers=self.allow(['read'],['Sandbox contact','Another chat'])
+        chats=self.http.get('/v1/chats',headers=headers).json
+        self.assertEqual(chats['chats'],['Sandbox contact','Another chat'])
+        self.assertEqual(chats['mode'],'on_demand')
+        rows=[{'id':'source'+str(i),'kind':kind,'text':kind,'direction':'incoming'}
+              for i,kind in enumerate(['text','image','video','voice'])]
+        with patch.object(b,'browser_call',return_value=({'value':rows},200)) as browser:
+            result=self.fetch(headers, chat='Another chat')
+            browser.assert_called_once_with('recent','Another chat',10)
+            msgs=result.json['messages']
+            self.assertEqual([m['kind'] for m in msgs],['text','image','video','voice'])
+            self.assertTrue(all(m['untrusted_content'] for m in msgs))
+            self.assertEqual(self.fetch(headers,chat='Another chat').json['messages'],msgs)
+            for m in msgs:
+                self.assertEqual(self.http.get('/v1/items/'+m['id'],headers=self.agent).status_code,404)
+                self.assertNotIn('source',str(m))
+
+    def test_media_and_transcript_scope_explicit_calls_only(self):
+        self.config(asr='https://asr.example')
+        all_ops=self.allow(['read','media','audio'])
+        body={'allow_read_receipt':True}
+        with b.db() as c:
+            for kind in ('image','video','voice','text'):
+                c.execute("INSERT INTO items(id,chat,source,kind,state,created) VALUES(?,?,?,?,?,?)",
+                          (kind,'Sandbox contact','source-'+kind,kind,'available',int(time.time())))
+        def download(op,chat,source,kind,p):
+            self.assertEqual(op,'media')
+            self.assertEqual(chat,'Sandbox contact')
+            ext={'image':'.png','video':'.mp4','voice':'.ogg'}[kind]
+            dst=p.with_suffix(ext)
+            dst.write_bytes(b'fixture')
+            return {'value':dst},200
+        with patch.object(b,'browser_call',side_effect=download) as browser, patch.object(b,'ASR','https://asr.example'):
+            self.assertEqual(self.http.post('/v1/items/image/media',headers=self.agent,json=body).status_code,404)
+            self.assertEqual(self.http.post('/v1/items/voice/transcribe',headers=self.agent,json=body).status_code,404)
+            browser.assert_not_called()
+            for kind in ('image','video'):
+                response=self.http.post('/v1/items/'+kind+'/media',headers=all_ops,json=body)
+                self.assertEqual(response.status_code,200)
+                self.assertIn('attachment',response.headers['Content-Disposition'])
+                self.assertEqual(response.data,b'fixture')
+                response.close()
+            for _ in range(2):
+                r=self.http.post('/v1/items/voice/transcribe',headers=all_ops,json=body)
+                self.assertEqual(r.status_code,202)
+            self.assertEqual(browser.call_count,3)
+        with b.db() as c:
+            c.execute("UPDATE items SET transcript=?,state='ready' WHERE id='voice'",('raw [?]',))
+        self.assertEqual(self.http.get('/v1/items/voice',headers=all_ops).json['transcript'],'raw [?]')
+
+    def test_chat_search_scope_and_all_chats_never_grants_writes(self):
+        caller=self.allow(['read'],['Oak Club'])
+        url='/v1/chats/search?q=club'
+        with patch.object(b,'browser_call') as call:
+            self.assertEqual(self.http.get(url,headers=caller).json['chats'],['Oak Club'])
+            call.assert_not_called()
+        self.assertEqual(b.app.test_client().get('/admin/chat-options?limit=5',base_url=self.local).status_code,401)
+        res=self.http.post('/admin/agents',headers=self.admin,base_url=self.local,
+            json={'label':'fixture','ops':['read','media','send'],'chats':['Oak Club'],'all_chats':True})
+        headers={'Authorization':'Bearer '+res.json['token'],'Idempotency-Key':'fixture-all-1'}
+        self.assertTrue(self.http.get('/v1/chats',headers=headers).json['all_chats'])
+        with patch.object(b,'browser_call',return_value=({'value':{'chats':['Other Club'],'more':False}},200)) as call:
+            self.assertEqual(self.http.get(url,headers=headers).json['chats'],['Other Club'])
+            call.assert_called_once_with('catalog',10,'club')
+        self.config(send='auto')
+        self.assertEqual(self.http.post('/v1/send',headers=headers,json={'chat':'Other Club','text':'No'}).status_code,403)
+        self.assertEqual(self.http.post('/v1/send',headers=headers,json={'chat':'Oak Club','text':'Yes'}).status_code,202)
+
+    def test_reply_requires_write_mode_and_keeps_target(self):
+        with b.db() as c:
+            c.execute("INSERT INTO items(id,chat,source,kind,state,created) VALUES(?,?,?,?,?,?)",
+                      ('replytarget','Sandbox contact','source1','text','available',int(time.time())))
+        req={'chat':'Sandbox contact','item_id':'replytarget','text':'My edited reply'}
+        self.assertEqual(self.http.post('/v1/reply',headers=self.agent,json=req).status_code,403)
+        self.config(reply='approve')
+        r=self.http.post('/v1/reply',headers=self.agent,json=req)
+        self.assertEqual(r.status_code,202)
+        self.assertEqual(r.json['state'],'pending')
+        with b.db() as c:
+            row=c.execute("SELECT body,reply FROM sends WHERE id=?",(r.json['id'],)).fetchone()
+            self.assertEqual(tuple(row),('My edited reply','replytarget'))
+
+
+class WhatsAppUIFixture(unittest.TestCase):
+    def test_full_unlinked_viewport_only_and_no_fresh_reload(self):
+        import struct
+        from browser import Browser, UIError, WEB
+        from playwright.sync_api import sync_playwright
+        with tempfile.TemporaryDirectory() as work, sync_playwright() as pw:
+            chrome=pw.chromium.launch(headless=True)
+            try:
+                browser=Browser(Path(work))
+                browser.page=chrome.new_page(viewport={'width':1024,'height':768})
+                requests=[]
+                def login(route):
+                    requests.append(1)
+                    route.fulfill(content_type='text/html',body="""<!doctype html><h1>Link a device</h1>
+                        <p>Open WhatsApp on your phone</p>
+                        <canvas aria-label="QR code" width="256" height="256"></canvas>
+                        <button hidden onclick="this.hidden=true">Select to reload QR code</button>
+                        <footer>Legal and help</footer>""")
+                browser.page.route(WEB,login)
+                browser.page.goto(WEB)
+                shot=browser.login_image()
+                self.assertEqual(shot[:8], b'\x89PNG\r\n\x1a\n')
+                self.assertEqual(struct.unpack('>II',shot[16:24]),(1024,768))
+                self.assertEqual(len(requests),1)
+                browser.page.locator('button').evaluate('(e)=>e.hidden=false')
+                browser.login_image()
+                self.assertFalse(browser.page.locator('button').is_visible())
+                self.assertEqual(len(requests),1)
+                with patch.object(browser,'_signed_out_login',side_effect=[True,True,False]):
+                    with self.assertRaisesRegex(UIError,'changed'):
+                        browser.login_image()
+                browser.page.evaluate("()=>document.body.insertAdjacentHTML('beforeend','<div id=pane-side>Private inbox</div>')")
+                self.assertEqual(browser.status(),'linked')
+                with self.assertRaisesRegex(UIError,'not available'):
+                    browser.login_image()
+            finally:
+                chrome.close()
+
+    def test_recent_message_types_and_download(self):
+        from browser import Browser, UIError
+        from playwright.sync_api import sync_playwright
+        with tempfile.TemporaryDirectory() as d, sync_playwright() as pw:
+            chromium=pw.chromium.launch(headless=True)
+            try:
+                browser=Browser(Path(d))
+                browser.page=chromium.new_context(accept_downloads=True).new_page()
+                browser.page.set_default_timeout(2500)
+                browser.page.set_content("""
+                    <div id="pane-side"><div role="row"><button><span dir="auto" title="Sandbox contact">Sandbox contact</span></button></div></div>
+                    <div id="main"><header>Sandbox contact</header>
+                      <div data-id="true_a"><span class="selectable-text">Hello</span></div>
+                      <div data-id="pic"><img width="100" height="100" src="data:image/png;base64,AA"></div>
+                      <div data-id="movie" style="height:20px"><button aria-label="Play video">Video</button></div>
+                      <div data-id="false_note"><button aria-label="Play voice message">Voice</button></div>
+                      <div data-id="stale"><span class="selectable-text">Download</span></div>
+                    </div>
+                    <script>
+                      let played=0, opened=0;
+                      document.querySelector('[aria-label="Play voice message"]').onclick=()=>played++;
+                      document.querySelector('[data-id="false_note"]').oncontextmenu=e=>{
+                        e.preventDefault(); if(++opened===1) return;
+                        const menu=document.createElement('div'); menu.setAttribute('role','menu');
+                        const a=document.createElement('a'); a.setAttribute('role','menuitem'); a.textContent='Download';
+                        a.download='note.ogg'; a.href='data:audio/ogg;base64,T2dnUw==';
+                        menu.append(a);document.body.append(menu);
+                      };
+                    </script>""")
+                recent=browser.recent('Sandbox contact',10)
+                self.assertEqual([x['kind'] for x in recent],['text','image','video','voice','text'])
+                self.assertEqual(recent[0]['direction'],'outgoing')
+                self.assertEqual(recent[3]['direction'],'incoming')
+                self.assertEqual(browser.media('Sandbox contact','false_note','voice',Path(d)/'note').read_bytes(),b'OggS')
+                self.assertEqual(browser.page.evaluate('played'),0)
+                self.assertEqual(browser.page.evaluate('opened'),2)
+                browser.page.evaluate("() => {document.querySelector('[role=menu]').remove(); opened=0}")
+                self.assertEqual(browser.voice('Sandbox contact','false_note',Path(d)/'pilot').read_bytes(),b'OggS')
+                self.assertEqual(browser.page.evaluate('opened'),2)
+                self.assertEqual(browser.page.evaluate('played'),0)
+                with self.assertRaises(UIError):
+                    browser.recent('Unknown contact',10)
+                # Escape on this fixture doesn't close the chat. Parking has
+                # to leave the open conversation, not just report idle.
+                browser.park()
+                self.assertEqual(browser.page.url,'about:blank')
+                self.assertEqual(browser.status(),'idle')
+            finally:
+                chromium.close()
+
+
+    def test_voice_menu_does_not_close_the_chat_after_download(self):
+        from browser import Browser,UIError
+        from playwright.sync_api import sync_playwright
+        with tempfile.TemporaryDirectory() as d, sync_playwright() as pw:
+            chrome=pw.chromium.launch(headless=True)
+            try:
+                b=Browser(Path(d)); b.page=chrome.new_context(accept_downloads=True).new_page()
+                b.page.set_content("""
+                    <div id="main" style="height:400px"><header>Fixture</header>
+                      <div data-id="false_1"><button aria-label="Message options">Menu</button></div>
+                      <div data-id="false_2"><button aria-label="Message options">Menu</button></div>
+                      <div data-id="false_3" style="height:24px">No menu here</div>
+                    </div>
+                    <script>
+                    document.addEventListener('keydown',e=>{
+                      if(e.key==='Escape'&&!document.querySelector('[role="menu"]'))document.querySelector('#main').remove();
+                    });
+                    document.querySelector('#main').addEventListener('click',e=>{
+                      if(e.target.id==='main')document.querySelector('[role="menu"]')?.remove();
+                    });
+                    for(const [i,button] of [...document.querySelectorAll('button')].entries())button.onclick=()=>{
+                      const menu=document.createElement('div');menu.setAttribute('role','menu');
+                      const a=document.createElement('a');a.setAttribute('role','menuitem');a.textContent='Download';
+                      a.download='voice.ogg';a.href='data:audio/ogg;base64,'+['T2dnUw==','U2Vjb25k'][i];
+                      a.onclick=()=>{if(i===1)setTimeout(()=>menu.remove(),0)};
+                      menu.append(a);setTimeout(()=>document.body.append(menu),500);
+                    };
+                    document.querySelector('[data-id="false_3"]').oncontextmenu=e=>e.preventDefault();
+                    </script>""")
+                self.assertEqual(b.voice('Fixture','false_1',Path(d)/'note').read_bytes(),b'OggS')
+                self.assertEqual(b.voice('Fixture','false_2',Path(d)/'second').read_bytes(),b'Second')
+                with self.assertRaisesRegex(UIError,'did not offer Download'):
+                    b.voice('Fixture','false_3',Path(d)/'no')
+                b.require_chat('Fixture')
+            finally:
+                chrome.close()
+
+class SidebarCatalog(unittest.TestCase):
+    def test_preview_exclusion_order_and_exact_name_beyond_initial_list(self):
+        from browser import Browser, UIError
+        from playwright.sync_api import sync_playwright
+        with tempfile.TemporaryDirectory() as d, sync_playwright() as pw:
+            cr=pw.chromium.launch(headless=True)
+            try:
+                b=Browser(Path(d)); b.page=cr.new_page()
+                b.page.set_content('<div id="pane-side" style="height:100px;overflow:auto">' +
+                    ''.join(f'<div role="row" style="height:34px"><button onclick="document.querySelector(\'header\').textContent=\'Sample {n}\'">'+
+                            f'<span dir="auto" title="Sample {n}">Sample {n}</span></button>'+
+                            '<span dir="auto" title="Private preview">Private preview</span></div>' for n in range(12))+
+                    '</div><div id="main"><header></header></div>')
+                self.assertEqual(b.catalog(5,'')['chats'],[f'Sample {n}' for n in range(5)])
+                self.assertTrue(b.catalog(5,'')['more'])
+                self.assertEqual(b.catalog(10,'private')['chats'],[])
+                b.page.evaluate('() => {window.requestAnimationFrame=() => 0}')
+                b.page.add_style_tag(content='button > span {pointer-events:none}')
+                pane=b.page.locator('#pane-side')
+                pane.evaluate('el=>el.scrollTop=145')
+                self.assertGreater(pane.evaluate('el=>el.scrollTop'),0)
+                b.select_chat('Sample 11')
+                self.assertEqual(b.page.locator('#main header').inner_text(),'Sample 11')
+                b.page.locator('#main header').evaluate("(el)=>el.textContent=''")
+                b.page.locator('#pane-side').evaluate('''pane=>{
+                  const cover=document.createElement('div');
+                  cover.id='sidebar-cover';
+                  cover.style.cssText='position:fixed;inset:0;z-index:9999';
+                  document.body.append(cover);
+                }''')
+                with self.assertRaisesRegex(UIError,'sidebar target was obstructed'):
+                    b.select_chat('Sample 11')
+                self.assertEqual(b.page.locator('#main header').inner_text(),'')
+                b.page.locator('#sidebar-cover').evaluate('(el)=>{setTimeout(()=>el.remove(),550)}')
+                b.select_chat('Sample 11')
+                self.assertEqual(b.page.locator('#main header').inner_text(),'Sample 11')
+                b.page.locator('#pane-side').evaluate("""pane=>pane.append(pane.lastElementChild.cloneNode(true))""")
+                with self.assertRaisesRegex(UIError,'More than one'):
+                    b.select_chat('Sample 11')
+            finally: cr.close()
+
+class AgentKeyDashboard(unittest.TestCase):
+    def test_issue_button_without_default_chat(self):
+        from playwright.sync_api import sync_playwright, expect
+        from werkzeug.serving import make_server, WSGIRequestHandler
+        import threading
+        class QuietHandler(WSGIRequestHandler):
+            def log_request(self,*args,**kwargs): pass
+        with tempfile.TemporaryDirectory() as d, sync_playwright() as pw:
+            b.P=Path(d)
+            b.init()
+            url='http://localhost:8790'
+            cookie=secrets.token_urlsafe(32)
+            b.ADMIN_SESSIONS.clear()
+            b.ADMIN_SESSIONS[hashlib.sha256(cookie.encode()).digest()]=(url,time.monotonic()+60)
+            def sidebar(op,limit,query):
+                self.assertEqual((op,query),('catalog',''))
+                return {'value':{'chats':[f'Chat {i}' for i in range(min(limit,8))],'more':limit<8}},200
+            fixture=patch.object(b,'browser_call',side_effect=sidebar)
+            fixture.start()
+            httpd=make_server('127.0.0.1',8790,b.app,request_handler=QuietHandler)
+            th=threading.Thread(target=httpd.serve_forever,daemon=True); th.start()
+            chromium=pw.chromium.launch(headless=True)
+            try:
+                ctx=chromium.new_context()
+                ctx.add_cookies([{'name':b.ADMIN_COOKIE,'value':cookie,'domain':'localhost','path':'/admin','httpOnly':True}])
+                page=ctx.new_page(); page.goto(url)
+                issue=page.get_by_role('button',name='Issue key',exact=True)
+                issue.click()
+                expect(page.locator('#issueStatus')).to_have_text('Enter an agent name.')
+                page.locator('#label').fill('UI fixture')
+                issue.click()
+                expect(page.locator('#issueStatus')).to_have_text('Enter at least one exact WhatsApp chat name.')
+                expect(page.locator('#chatOptions button')).to_have_count(5)
+                page.get_by_role('button',name='Load more chats').click()
+                expect(page.locator('#chatOptions button')).to_have_count(8)
+                page.get_by_role('button',name='Add Chat 7',exact=True).click()
+                expect(page.locator('#agentChats')).to_have_value('Chat 7')
+                page.locator('input[name="ops"][value="audio"]').check()
+                with page.expect_response(lambda r:r.url.endswith('/admin/agents') and r.request.method=='POST') as request_info:
+                    issue.click()
+                self.assertEqual(request_info.value.status,201)
+                expect(page.locator('#issueStatus')).to_contain_text('Key issued.')
+                self.assertTrue(page.locator('#copyKey').is_visible())
+                token=page.locator('#issued').text_content()
+                res=ctx.request.get(url+'/v1/chats',headers={'Authorization':'Bearer '+token})
+                self.assertEqual(res.status,200)
+                self.assertEqual(res.json()['chats'],['Chat 7'])
+                self.assertEqual(res.json()['ops'],['read','audio'])
+            finally:
+                chromium.close()
+                httpd.shutdown(); httpd.server_close(); th.join(timeout=3)
+                b.ADMIN_SESSIONS.clear(); fixture.stop()
+
+
+class ScopedVoiceOperation(unittest.TestCase):
+    def test_atomic_sidebar_message_and_download(self):
+        from browser import Browser,UIError
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            obj=Browser(folder)
+            obj.select_chat=Mock()
+            obj.require_chat=Mock()
+            obj.pilot_window=Mock(return_value=[{'id':'old','voice':True},{'id':'latest','voice':True},{'id':'sent','voice':False}])
+            obj.message=Mock()
+            obj.voice=Mock(return_value=folder/'note.ogg')
+            self.assertEqual(obj.latest_incoming_voice('Fixture',folder/'note'),('latest',folder/'note.ogg'))
+            obj.select_chat.assert_called_once_with('Fixture')
+            obj.message.assert_called_once_with('latest')
+            obj.voice.assert_called_once_with('Fixture','latest',folder/'note')
+            obj.require_chat.side_effect=UIError('Selected chat header could not be verified')
+            obj.voice.reset_mock()
+            with self.assertRaises(UIError):
+                obj.latest_incoming_voice('Fixture',folder/'note')
+            obj.voice.assert_not_called()
+
+    def test_sidebar_recovers_once_without_clicking_through_cover(self):
+        from browser import Browser,UIError
+        with tempfile.TemporaryDirectory() as d:
+            b=Browser(Path(d))
+            b.page=Mock(url='https://web.whatsapp.com/')
+            b.prepare_action=Mock()
+            b.dismiss_sidebar_intro=Mock(return_value=False)
+            b.sidebar_layout=Mock(return_value={'clear':18,'covered':0})
+            b.require_chat=Mock()
+            b.page.locator.return_value.filter.return_value.count.return_value=0
+            b.click_verified_sidebar_control=Mock()
+            b._sidebar_point=Mock(side_effect=[None,{'x':100,'y':200}])
+            b.select_chat('Fixture')
+            b.page.reload.assert_called_once()
+            b.require_chat.assert_called_once_with('Fixture')
+            b.click_verified_sidebar_control.assert_called_once_with('Fixture',{'x':100,'y':200})
+            b.page.reset_mock()
+            b.page.locator.return_value.filter.return_value.count.return_value=1
+            b.click_verified_sidebar_control=Mock()
+            b._sidebar_point=Mock(return_value=None)
+            with self.assertRaisesRegex(UIError,'obstructed'):
+                b.select_chat('Fixture')
+            b.page.reload.assert_not_called()
+            b.click_verified_sidebar_control.assert_not_called()
+
+    def test_chat_retry_requires_no_visible_conversation(self):
+        from browser import Browser, UIError
+        with tempfile.TemporaryDirectory() as d:
+            b=Browser(Path(d)); b.page=Mock()
+            b.click_verified_sidebar_control=Mock()
+            b._sidebar_point=Mock(return_value={'x':5,'y':8})
+            header=b.page.locator.return_value.filter.return_value
+            header.count.return_value=0
+            b.require_chat=Mock(side_effect=[UIError('missing'),None])
+            b.select_chat('Fixture')
+            self.assertEqual(b.click_verified_sidebar_control.call_count,2)
+            self.assertEqual(b._sidebar_point.call_count,2)
+            header.count.return_value=1
+            b.click_verified_sidebar_control.reset_mock()
+            b.require_chat.side_effect=UIError('not the requested chat')
+            with self.assertRaisesRegex(UIError,'not the requested chat'):
+                b.select_chat('Fixture')
+            b.click_verified_sidebar_control.assert_called_once()
+
+    def test_unknown_sidebar_overlay_is_not_removed_or_clicked(self):
+        from browser import Browser,UIError
+        with tempfile.TemporaryDirectory() as folder:
+            b=Browser(Path(folder),container_channel='chrome')
+            b.page=Mock(url='https://web.whatsapp.com/')
+            b.click_verified_sidebar_control=Mock()
+            b._sidebar_point=Mock(return_value=None)
+            b.dismiss_sidebar_intro=Mock(return_value=False)
+            b.sidebar_layout=Mock(return_value={'clear':0,'covered':18,'modal':18})
+            with self.assertRaisesRegex(UIError,'obstructed by a page overlay'):
+                b.select_chat('Fixture')
+            b.page.reload.assert_not_called()
+            b.click_verified_sidebar_control.assert_not_called()
+
+    def test_windowless_browser_keeps_only_walter_page(self):
+        from browser import Browser
+        with tempfile.TemporaryDirectory() as folder:
+            b=Browser(Path(folder),container_channel='chrome')
+            b.page=Mock()
+            restored,spawned=Mock(),Mock()
+            b.ctx=Mock(pages=[b.page,restored])
+            b.limit_windowless_tabs()
+            b.ctx.pages=[b.page,spawned]
+            b.limit_windowless_tabs()
+            b.ctx.on.assert_not_called()
+            b.page.close.assert_not_called()
+            restored.close.assert_called_once_with(run_before_unload=False)
+            spawned.close.assert_called_once_with(run_before_unload=False)
+
+    def test_new_dismissible_overlays_but_not_protected_prompts_can_be_closed(self):
+        from browser import Browser
+        with tempfile.TemporaryDirectory() as d:
+            b=Browser(Path(d)); b.page=Mock(url='https://web.whatsapp.com/')
+            b.status=Mock(return_value='linked')
+            header,dialogs=Mock(),Mock()
+            header.filter.return_value.count.return_value=0
+            dialogs.filter.return_value.count.return_value=1
+            b.page.locator.side_effect=lambda sel: header if sel.startswith('#main') else dialogs
+            dialog=dialogs.filter.return_value.first
+            button=Mock()
+            button.count.return_value=1
+            button.is_visible.return_value=True
+            dialog.get_by_role.return_value.filter.return_value=button
+            dialog.locator.return_value.filter.return_value.count.return_value=0
+            dialog.locator.return_value.filter.return_value.evaluate_all.return_value=''
+            dialog.inner_text.return_value='Verify your device to continue.'
+            self.assertFalse(b.dismiss_sidebar_intro())
+            button.click.assert_not_called()
+            b.status.return_value='relink_required'
+            self.assertFalse(b.dismiss_sidebar_intro())
+            button.click.assert_not_called()
+            b.status.return_value='linked'
+            dialog.inner_text.return_value='A fresh look for your chat list.'
+            self.assertTrue(b.dismiss_sidebar_intro())
+            button.click.assert_called_once()
+
+    def test_voice_pair_freezes_chat_order_and_does_not_backfill(self):
+        from browser import Browser,UIError
+        import hashlib
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            b=Browser(folder)
+            b.select_chat=Mock(); b.require_chat=Mock(); b.message=Mock()
+            b.pilot_window=Mock(return_value=[{'id':'historic','voice':True},{'id':'anchor','voice':True},
+                {'id':'first','voice':True},{'id':'text','voice':False},{'id':'second','voice':True}])
+            b.voice=Mock(side_effect=[UIError('fixture'),folder/'pair-1.ogg'])
+            anchor=hashlib.sha256(b'Fixture\0anchor').hexdigest()
+            result=b.voice_pair('Fixture',anchor,folder/'pair')
+            self.assertEqual([x['ext'] for x in result],[None,'.ogg'])
+            self.assertEqual(result[0]['failure_reason'],'download_unknown')
+            self.assertEqual(len({x['message_id'] for x in result}),2)
+            self.assertEqual([c.args[1] for c in b.voice.call_args_list],['first','second'])
+            b.select_chat.assert_called_once_with('Fixture')
+            b.voice.reset_mock()
+            b.pilot_window.return_value.append({'id':'third','voice':True})
+            with self.assertRaisesRegex(UIError,'Exactly two'):
+                b.voice_pair('Fixture',anchor,folder/'pair')
+            b.voice.assert_not_called()
+
+    def test_voice_pair_reopens_the_same_message_after_a_sticky_menu(self):
+        from browser import Browser, UIError
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            b=Browser(folder)
+            b.select_chat=Mock(); b.require_chat=Mock()
+            b.park=Mock(); b.prepare_action=Mock()
+            one={'id':'one','voice':True}; two={'id':'two','voice':True}
+            b.latest_pilot_window=Mock(side_effect=[[one,two],[one]])
+            b.load_older_pilot_rows=Mock(return_value=True)
+            b.pilot_window=Mock(return_value=[one,two])
+            b.voice=Mock(side_effect=[folder/'note1.ogg',UIError('A previous download menu is still open'),folder/'note2.ogg'])
+            out=b.voice_pair('Fixture',None,folder/'pair')
+            self.assertEqual([x['ext'] for x in out],['.ogg','.ogg'])
+            self.assertEqual([x.args[1] for x in b.voice.call_args_list],['one','two','two'])
+            self.assertEqual([x.args for x in b.select_chat.call_args_list],[('Fixture',),('Fixture',)])
+            b.park.assert_called_once()
+            b.prepare_action.assert_called_once()
+            b.load_older_pilot_rows.assert_called_once_with('Fixture')
+
+    def test_pilot_only_searches_if_initial_click_did_not_open_any_chat(self):
+        from browser import Browser,UIError
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            b=Browser(folder); b.require_chat=Mock()
+            b.select_chat=Mock(side_effect=UIError('Selected chat header could not be verified:main_missing'))
+            b.pilot_search_chat=Mock(return_value=True)
+            b.latest_pilot_window=Mock(return_value=[{'id':'one','voice':True},{'id':'two','voice':True}])
+            b.voice=Mock(return_value=folder/'sample.ogg')
+            self.assertEqual(len(b.voice_pair('Fixture',None,folder/'pair')),2)
+            b.pilot_search_chat.assert_called_once_with('Fixture')
+            b.pilot_search_chat.reset_mock()
+            b.select_chat.side_effect=UIError('Selected chat header could not be verified:other_header_visible')
+            with self.assertRaisesRegex(UIError,'other_header_visible'):
+                b.voice_pair('Fixture',None,folder/'pair')
+            b.pilot_search_chat.assert_not_called()
+
+    def test_latest_pair_ignores_older_notes_and_preserves_chat_order(self):
+        from browser import Browser,UIError
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            b=Browser(folder)
+            b.select_chat=Mock(); b.require_chat=Mock(); b.message=Mock()
+            b.move_pilot_history=Mock()
+            b.load_older_pilot_rows=Mock(return_value=False)
+            b.page=Mock()
+            b.voice=Mock(return_value=folder/'audio.ogg')
+            b.pilot_window=Mock(return_value=[
+                {'id':'older','voice':True},{'id':'first','voice':True},
+                {'id':'outgoing','voice':False},{'id':'second','voice':True},
+                {'id':'newer-text','voice':False}])
+            self.assertEqual(len(b.voice_pair('Fixture',None,folder/'pair')),2)
+            self.assertEqual([c.args[1] for c in b.voice.call_args_list],['first','second'])
+            self.assertEqual([c.args for c in b.move_pilot_history.call_args_list],[('Fixture',False)]*2)
+            b.load_older_pilot_rows.assert_not_called()
+            b.voice.reset_mock()
+            b.pilot_window.return_value=[{'id':'only','voice':True}]
+            with self.assertRaisesRegex(UIError,'Only one'):
+                b.voice_pair('Fixture',None,folder/'pair')
+            b.voice.assert_not_called()
+            b.load_older_pilot_rows.return_value=True
+            note={'id':'only','voice':True}
+            b.pilot_window.side_effect=[[note]]*6+[[{'id':'previous','voice':True},note]]
+            self.assertEqual(len(b.voice_pair('Fixture',None,folder/'pair')),2)
+            self.assertEqual([c.args[1] for c in b.voice.call_args_list],['previous','only'])
+
+    def test_voice_pair_loads_older_anchor_but_refuses_gaps(self):
+        from browser import Browser,UIError
+        import hashlib
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            b=Browser(folder)
+            b.select_chat=Mock(); b.require_chat=Mock(); b.message=Mock()
+            b.load_older_pilot_rows=Mock(return_value=True)
+            b.voice=Mock(return_value=folder/'audio.ogg')
+            a={'id':'anchor','voice':False}
+            n1={'id':'first','voice':True}
+            n2={'id':'second','voice':True}
+            tail={'id':'latest-text','voice':False}
+            digest=hashlib.sha256(b'Fixture\0anchor').hexdigest()
+            b.pilot_window=Mock(side_effect=[[n2,tail],[a,n1,n2,tail]])
+            result=b.voice_pair('Fixture',digest,folder/'pair')
+            self.assertEqual(len(result),2)
+            self.assertEqual([c.args[1] for c in b.voice.call_args_list],['first','second'])
+            b.load_older_pilot_rows.assert_called_once_with('Fixture')
+            for window in ([a,n1,n2], [a,a,n1,n2,tail]):
+                b.pilot_window.side_effect=[[n2,tail],window]
+                b.voice.reset_mock()
+                with self.assertRaisesRegex(UIError,'Previous voice'):
+                    b.voice_pair('Fixture',digest,folder/'pair')
+                b.voice.assert_not_called()
+            b.pilot_window.side_effect=None; b.pilot_window.return_value=[n1,n2,tail]
+            b.load_older_pilot_rows.reset_mock()
+            with self.assertRaisesRegex(UIError,'Previous voice'):
+                b.voice_pair('Fixture',digest,folder/'pair')
+            self.assertEqual(b.load_older_pilot_rows.call_count,5)
+            b.voice.assert_not_called()
+
+    def test_message_history_scroll_is_scoped_to_message_pane(self):
+        from browser import Browser
+        from playwright.sync_api import sync_playwright
+        with tempfile.TemporaryDirectory() as d, sync_playwright() as pw:
+            chrome=pw.chromium.launch(headless=True)
+            try:
+                b=Browser(Path(d)); b.page=chrome.new_page()
+                b.page.set_content("""
+                    <div id="pane-side" style="height:80px;overflow:auto"><div style="height:400px"></div></div>
+                    <div id="main"><header>Fixture</header>
+                    <div id="history" style="height:100px;overflow:auto">
+                      <div data-id="false_tail" style="height:500px"></div>
+                    </div></div>
+                    <script>
+                      const h=document.querySelector('#history');
+                      document.querySelector('#pane-side').scrollTop=55;
+                      h.scrollTop=400;
+                      h.addEventListener('scroll',()=>{
+                        if(h.scrollTop>=399 || h.querySelector('[data-id="false_older"]')) return;
+                        const row=document.createElement('div');
+                        row.setAttribute('data-id','false_older');
+                        row.style.height='20px';
+                        h.prepend(row);
+                      });
+                    </script>""")
+                self.assertTrue(b.load_older_pilot_rows('Fixture'))
+                self.assertEqual(b.pilot_window('Fixture')[0]['id'],'false_older')
+                self.assertEqual(b.page.locator('#pane-side').evaluate('el=>el.scrollTop'),55)
+            finally:
+                chrome.close()
+
+    def test_mailbox_reopens_only_for_the_scoped_call_and_parks(self):
+        from host_browser import atomic_json,get_json,serve_one
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            ident='c'*32
+            browser=Mock()
+            browser.latest_incoming_voice.return_value=('verified',root/f'media-{ident}.ogg')
+            atomic_json(root/f'req-{ident}.json',{'op':'latest_incoming_voice','args':['Fixture'],'deadline':time.time()+10})
+            self.assertTrue(serve_one(root,browser))
+            self.assertEqual(get_json(root/f'res-{ident}.json')['value'],{'source':'verified','ext':'.ogg'})
+            self.assertEqual([x[0] for x in browser.mock_calls],['prepare_action','latest_incoming_voice','park'])
+
+if __name__=='__main__': unittest.main()

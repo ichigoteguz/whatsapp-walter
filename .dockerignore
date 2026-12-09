@@ -1,0 +1,14 @@
+.env*
+.git
+__pycache__
+data
+
+.vpn-local/
+
+.walter-ipc/
+.walter-venv/
+
+.walter-live-run.json
+REGULAR-CHAT-PILOT.md
+chat-live-*
+chat-sample-worker.ps1

@@ -1,0 +1,8 @@
+# Optional: use only with the internal Chrome override, never Windows Chrome.
+services:
+  bridge:
+    environment:
+      WA_WINDOWLESS_PILOT: "1"
+      PYTHONPATH: /app
+    volumes:
+      - ./plugin-relay/worker:/app/walter-relay/worker:ro

@@ -1,0 +1,82 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WhatsApp Walter</title>
+<link rel="icon" href="/brand/walter-icon.png" type="image/png">
+<style>
+:root{color-scheme:dark;--ink:#e8f2ee;--muted:#b1c8bf;--forest:#a4e2c6;--paper:#101916;--panel:#192722;--control:#101e19;--line:#3b554a;--edge:#6a8b7d;--gold:#efc985}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{font:16px/1.55 system-ui,sans-serif;max-width:58rem;margin:auto;padding:clamp(1rem,4vw,2rem);color:var(--ink);background:var(--paper)}
+.masthead{display:flex;align-items:center;gap:clamp(.7rem,3vw,1.5rem);padding:clamp(.85rem,4vw,2rem);color:var(--ink);background:#203e33;border:1px solid #486d5e;border-radius:1.15rem;box-shadow:0 .5rem 1.6rem #0005}
+.mascot{width:clamp(3.1rem,13vw,6rem);height:auto;aspect-ratio:1;border-radius:22%;border:1px solid var(--gold)}
+.eyebrow{color:var(--gold);text-transform:uppercase;letter-spacing:.14em;font-size:.73rem;font-weight:700;margin:0}
+h1,h2{font-family:Georgia,serif;line-height:1.12}h1{font-size:clamp(1.6rem,5vw,3.1rem);margin:.18rem 0 .33rem}h2{font-size:1.35rem;margin:0 0 .7rem}
+.tagline{color:#cce0d7;margin:0;font-size:.94rem}
+section{background:var(--panel);border:1px solid var(--line);border-radius:.85rem;padding:clamp(.9rem,3vw,1.45rem);margin:1rem 0;box-shadow:0 .22rem .7rem #0004}
+label{display:block;margin:.65rem 0}fieldset{border:1px solid var(--line);border-radius:.6rem;margin:1rem 0;padding:.75rem}
+input,button,select,textarea{font:inherit;padding:.45rem .65rem;max-width:100%;border:1px solid var(--edge);border-radius:.4rem}
+input:not([type=checkbox]),textarea,select{width:100%;color:var(--ink);background:var(--control)}
+input[type=checkbox]{accent-color:var(--forest)}button{margin:0 .3rem .3rem 0;background:#29433a;color:var(--ink);cursor:pointer;min-height:2.5rem}
+button:hover:not(:disabled){background:#36584b}button:disabled{opacity:.65;cursor:wait}
+button.primary{background:var(--forest);border-color:var(--forest);color:#10291e}button.primary:hover:not(:disabled){background:#c1efd8}
+:focus-visible{outline:3px solid var(--gold);outline-offset:2px}a{color:var(--forest);text-underline-offset:.2em}
+output,code{overflow-wrap:anywhere}.row{border-top:1px solid var(--line);margin-top:.5rem;padding-top:.5rem;white-space:pre-wrap}
+.login-view{margin:.65rem 0 0}.login-view img{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:.5rem;background:white}.login-view figcaption{margin-top:.4rem;color:var(--muted);font-size:.9rem}
+.dashboard{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:.45rem .75rem;margin:.5rem 0}.dashboard dt{font-weight:600}.dashboard dd{margin:0;overflow-wrap:anywhere}#dashUpdated,#linkStatus{font-size:.9rem;color:var(--muted);margin-bottom:0}
+</style>
+<header class="masthead">
+<img class="mascot" src="/brand/walter-icon.png" alt="" width="96" height="96">
+<div><p class="eyebrow">Your on-demand voice-note butler</p><h1>WhatsApp Walter</h1>
+<p class="tagline">Another 20 min voice note has hit the inbox.</p></div>
+</header>
+<section><form id="login" hidden><div id="bootstrap" hidden><p>Use the setup key once to create your admin passkey.</p><label>One-time setup key <input id="key" type="password" autocomplete="off"></label></div><label><input id="remember" type="checkbox"> Keep me signed in on this browser for up to 7 days</label><button id="loginButton" class="primary" type="submit">Sign in with passkey</button></form><button id="logout" hidden>Sign out</button> <output id="status" role="status"></output></section>
+<main id="app" hidden>
+<section aria-labelledby="dashboardHeading">
+<h2 id="dashboardHeading">Walter dashboard</h2>
+<dl class="dashboard">
+<dt>WhatsApp connection</dt><dd id="dashConnection">Checking...</dd>
+<dt>Last voice note requested</dt><dd id="dashDetected">Checking...</dd>
+<dt>Last transcript completed</dt><dd id="dashTranscribed">Checking...</dd>
+<dt>Latest note</dt><dd id="dashWork">Checking...</dd>
+<dt>Time in this stage</dt><dd id="dashElapsed">Checking...</dd>
+<dt>Retry</dt><dd id="dashRetry">Checking...</dd>
+</dl>
+<p id="dashUpdated"></p>
+</section>
+<section aria-labelledby="connectorHeading"><h2 id="connectorHeading">ChatGPT connector</h2>
+<dl class="dashboard"><dt>Chat access</dt><dd id="connectorScope">Checking...</dd><dt>Send and reply</dt><dd id="connectorWrites">Checking...</dd></dl>
+<div id="connectorForm" hidden>
+<label><input id="connectorAll" type="checkbox"> All chats, including new chats</label>
+<label>Selected chats (one exact name per line)<br><textarea id="connectorChats" rows="3" maxlength="12100"></textarea></label>
+<p>Leave the list empty with All chats off to block all reads. This does not enable sending.</p>
+<button id="connectorSave" class="primary" type="button">Save ChatGPT chat access</button>
+</div><p id="connectorStatus" role="status"></p>
+</section>
+<section aria-labelledby="linkHeading"><h2 id="linkHeading">Link a WhatsApp device</h2>
+<p>In the WhatsApp mobile app, open <strong>Linked devices</strong> and choose <strong>Link a device</strong>. Scan the code on the WhatsApp Web login page from a second screen. Walter does not use SMS codes.</p>
+<p id="chromeHelp" hidden>This installation uses Walter’s dedicated Chrome window. Finish linking in that window.</p>
+<button class="primary" id="showqr" type="button">Show WhatsApp login page</button><button id="refresh" type="button">Refresh connection status</button>
+<p id="linkStatus" role="status" aria-live="polite"></p>
+<figure id="loginView" class="login-view" hidden><img id="qr" alt="Full WhatsApp Web login page with a device-linking QR code">
+<figcaption>This is a snapshot of WhatsApp Web, not an interactive page. Show it again if the QR code expires.</figcaption></figure>
+</section>
+<section><h2>On-demand settings</h2><p>Walter only opens chats when a scoped agent requests it. Opening a chat may send a read receipt.</p><label>Default chat for new keys (optional) <input id="chat" maxlength="120"></label>
+<label>HTTPS Parakeet URL <input id="asr" type="url" placeholder="https://your-server.example"></label>
+<label>Audio retention (hours) <input id="audioHours" type="number" min="1" max="168"></label>
+<label>Message and transcript retention (days) <input id="itemDays" type="number" min="1" max="90"></label>
+<label>New sends <select id="send"><option value="off">Off</option><option value="approve">Approve each</option><option value="auto">Allow scoped agents</option></select></label>
+<label>Replies <select id="reply"><option value="off">Off</option><option value="approve">Approve each</option><option value="auto">Allow scoped agents</option></select></label>
+<button id="save" class="primary">Save settings</button></section>
+<section><h2>Agent keys</h2><p><a href="/api">API reference</a></p><label>Agent name <input id="label" maxlength="100"></label>
+<fieldset><legend>Chat access</legend>
+<label><input type="checkbox" id="allChats"> All chats for reading and allowed media, including new chats</label>
+<p>Sending and replying always require individually selected chats and their own permissions.</p>
+<div id="chatOptions" aria-label="Recent WhatsApp chats"></div>
+<button id="moreChats" type="button" hidden>Load more chats</button>
+<p id="chatLoadStatus" role="status"></p>
+</fieldset>
+<label>Selected chats (click a recent chat or enter one exact name per line)<br><textarea id="agentChats" rows="3" maxlength="12100"></textarea></label>
+<label><input type="checkbox" name="ops" value="read" checked> Read messages and transcripts</label><label><input type="checkbox" name="ops" value="audio"> Download and transcribe voice notes</label><label><input type="checkbox" name="ops" value="media"> Download photos and video</label>
+<label><input type="checkbox" name="ops" value="send"> Send new messages</label><label><input type="checkbox" name="ops" value="reply"> Reply to messages</label>
+<p id="agentChatHint"></p><button id="issue" class="primary" type="button">Issue key</button> <button id="copyKey" type="button" hidden>Copy key</button><p id="issueStatus" role="status"></p><output id="issued"></output><div id="agents"></div></section>
+<section><h2>Outbox</h2><button id="outbox">Refresh outbox</button><div id="sends"></div></section></main>
+<script src="/admin.js" defer></script>

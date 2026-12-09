@@ -1,0 +1,37 @@
+# Private Walter MCP relay
+
+This is a portable, single-owner reference for reproducing the private ChatGPT integration. The deployed pilot/daily instance has separate configuration and credentials. Keep this Site owner-private; the relay grants no browser, send, or inbox-monitoring tools.
+
+## Deploy
+
+1. Create your own private ChatGPT Site with MCP capability and a dedicated D1 database binding named `WALTER_QUEUE`. Use [.openai/hosting.template.json](.openai/hosting.template.json) as the manifest template for the new Site, adding its project ID, and keep the server bundle under `dist/server/`. Apply the migrations under `drizzle/` in numeric order using your hosting deployment's migration mechanism. Don't reuse another owner's Site or D1 database.
+2. Set the following in the host's server-side secret/configuration settings, then publish **privately**:
+   - `WALTER_DAILY=1` and `WALTER_OWNER_EMAIL`: daily mode and the verified signed-in Site owner's email.
+   - For dashboard-controlled access, set `WALTER_AGENT_SCOPE=1` and leave `WALTER_CHAT_NAME` unset. In Walter's dashboard, issue a dedicated agent key with **Read messages** and **Audio**, and choose specific chats or **All chats**. Never grant this key Send or Reply.
+   - For an existing single-chat pilot, leave `WALTER_AGENT_SCOPE` unset and keep `WALTER_CHAT_NAME` and the launcher's `chat` fixed to the same exact title.
+   - `WALTER_LIVE_HASH`: SHA-256 hex of a random worker key. The key is the ASCII string formed by encoding 32 random bytes as 64 lowercase hex characters. Hash that string, not the decoded bytes. The local worker uses the original key as `X-Walter-Live`; keep it private and rotate the hash and worker key together.
+   - `PILOT_SEAL`: a different random 32-byte key encoded as 64 lowercase hex characters, for encryption at rest. Rotate separately when no jobs are active.
+3. Use [compose.relay-worker.yaml](../compose.relay-worker.yaml) with the base and internal-Chrome Compose files to enable the local browser mailbox and mount the worker code read-only. It does **not** publish the mailbox or start the worker automatically.
+
+   ```sh
+   docker compose -f compose.yaml -f compose.internal-chrome.yaml -f compose.relay-worker.yaml up -d --build bridge
+   ```
+
+4. Start the worker using a trusted launcher. Pass a single JSON object via standard input with keys `relay_url` (your HTTPS origin without `/mcp`), `agent_key` (dashboard-controlled mode) or `chat` (legacy single-chat mode), `worker` (your raw worker key), and optional `site` (the edge credential your private Site issues for unattended machine access). If your host requires the edge credential, provision it using the host's supported mechanism. The worker performs TLS verification and rejects redirects. Prefer a narrowly scoped host credential. If you deliberately use a dedicated private Site's broader edge credential, keep it in OS-protected storage and never reuse it across Sites. The deployed Windows setup encrypts it with DPAPI for the local account and passes it in memory. Do not paste any credential into ChatGPT, save one in source control, or make the Site public to make the worker connect.
+
+   ```sh
+   secret-provider-command | docker compose -f compose.yaml -f compose.internal-chrome.yaml -f compose.relay-worker.yaml exec -T bridge python /app/walter-relay/worker/daily.py
+   ```
+
+   Replace `secret-provider-command` with your own protected secret retrieval. This foreground check is not a service installer. For daily use, supervise that command under your own login/service account and restart it after Docker restarts. Keep send, reply, and capture switched off for this worker. A trust-validated HTTPS Parakeet server is required. If the platform won't issue compatible private hosting and machine credentials, stick to the local direct API; do not weaken access.
+5. Use the [ChatGPT connection guide and prompts](../docs/chatgpt.md). Start with the status-only request, then one live note and a two-note request. Check oldest-first order and that no reply was sent.
+
+The worker posts periodic **connection status** only when idle. It does not poll WhatsApp messages. Claims require approved user requests and a fresh worker heartbeat. Latest-two and anchored selection have distinct server-side modes. Results are sealed for short-lived one-time delivery to the requesting identity. An unclaimed daily job expires without opening WhatsApp. To stop remote access, stop the worker and revoke or rotate its relay credentials; disconnect the app if no longer used.
+
+In dashboard-controlled mode, the dedicated agent key stays on the Docker host. On each live request the worker checks its permissions through the bridge on loopback before opening the requested chat and again before returning the result. The connector requires one exact chat name per request. All-chats access does not scan or monitor chats or grant write access. After the worker connects, see and edit its live access under **ChatGPT connector** in the passkey-protected Walter dashboard. Revoking that key blocks subsequent reads; stop the worker and disconnect the Site to cut off the connector entirely. Revocation cannot undo a read receipt or retract a transcript already returned.
+
+To migrate an installed pilot: wait until it is idle, apply the migrations, stop the old worker, issue the scoped key locally, deploy the matching server and worker, and switch the protected launcher from `chat` to `agent_key`. Refresh tools in ChatGPT if the existing connection supports that. Verify one allowed chat and one denied chat with a narrow key before choosing All chats. The upgraded worker and relay must use the same mode; do not run the old worker against the new scoped relay.
+
+Off-host clients using your private network may use the [direct HTTP API](../API.md) instead. They never need a Site edge token or a worker token.
+
+Offline checks from this directory: `node samples/live-test.mjs` (Node 24) and `(cd worker && python -m unittest -v test_daily)`.

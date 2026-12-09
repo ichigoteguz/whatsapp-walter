@@ -1,0 +1,9 @@
+# Opt-in stock Google Chrome inside Walter's existing Xvfb virtual display.
+# Do not combine with compose.chrome.yaml (external Windows Chrome).
+services:
+  bridge:
+    build:
+      args:
+        INSTALL_CHROME: "1"
+    environment:
+      WA_CONTAINER_BROWSER_CHANNEL: chrome

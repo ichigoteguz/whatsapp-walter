@@ -1,0 +1,27 @@
+.env*
+!.env.example
+__pycache__/
+*.pyc
+data/
+.vpn-local/
+.walter-ipc/
+.walter-venv/
+.walter-*.json
+*.sqlite*
+*.db
+*.pem
+*.key
+*.pfx
+*.log
+
+# Installation-specific pilot scripts and run state stay on the host.
+REGULAR-CHAT-PILOT.md
+chat-live-*
+chat-sample-worker.ps1
+
+# Never synchronize installation-specific compose overrides or profile state.
+compose.windowless-clx.yaml
+profile/
+**/browser-profile/
+**/admin-token
+**/*dpapi*.json

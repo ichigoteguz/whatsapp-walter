@@ -1,0 +1,58 @@
+import base64
+import json
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+import daily
+
+
+def response(value):
+    import io
+    return io.BytesIO(json.dumps(value).encode())
+
+
+class TestChatScope(unittest.TestCase):
+    def test_worker_uses_local_scope_and_rejects_revoked_key(self):
+        with patch('daily.build_opener') as opener:
+            fake = opener.return_value.open
+            for chats, flag, ops, permit in [
+                (['Chat A','Chat B'],False,['read','audio'],True),
+                (['Chat B'],False,['read','audio'],False),
+                ([],True,['read','audio'],True),
+                ([],True,['read'],False),
+                ([],False,['read','audio','reply'],False),
+            ]:
+                fake.return_value = response(dict(chats=chats,all_chats=flag,ops=ops))
+                self.assertEqual(daily.can_read('Chat A','key'),permit)
+                self.assertEqual(fake.call_args.args[0].full_url,daily.SCOPE_URL)
+            fake.side_effect=OSError('revoked')
+            self.assertFalse(daily.can_read('Chat A','key'))
+
+    def test_denied_never_opens_browser(self):
+        with patch('daily.can_read',return_value=False),patch('daily.subprocess.run') as launch:
+            result,_=daily.process(self.job(),None,'key')
+            launch.assert_not_called()
+            self.assertEqual(result['failure'],'chat_not_allowed')
+            self.assertFalse(result['opened'])
+
+    def test_scope_change_discards_transcript(self):
+        raw=base64.b64encode(b'{"chat":"Chat A","transcript":"unreleased"}')
+        with patch('daily.can_read',side_effect=[True,False]),patch('daily.subprocess.run',return_value=SimpleNamespace(stdout=b'PAYLOAD:'+raw)) as launch:
+            result,_=daily.process(self.job(),None,'key')
+            self.assertEqual(launch.call_args.kwargs['env']['WALTER_CHAT_NAME'],'Chat A')
+            self.assertNotIn('transcript',result)
+            self.assertTrue(result['opened'])
+
+    def test_worker_modes_cannot_mix(self):
+        with self.assertRaises(ValueError):
+            daily.process(self.job(),'Legacy')
+        with self.assertRaises(ValueError):
+            daily.unpack(json.dumps(dict(relay_url='https://example.invalid',worker='a'*64,chat='Legacy',agent_key='a'*48)))
+
+    @staticmethod
+    def job():
+        return dict(target=daily.SCOPED_TARGET,job_id='a'*8+'-aaaa'*3+'-'+'a'*12,claim='b'*8+'-bbbb'*3+'-'+'b'*12,chat='Chat A')
+
+
+if __name__=='__main__':
+    unittest.main()
