@@ -28,6 +28,15 @@ const denied=(error,state='denied')=>result({state,error},true);
 const exactObject=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const chatOK=s=>typeof s==='string'&&s.length>0&&[...s].length<=120&&s===s.trim()&&!/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(s);
 const textOK=s=>typeof s==='string'&&s.trim()!==''&&[...s].length<=4000&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u202a-\u202e\u2066-\u2069\p{Cs}]/u.test(s);
+export function writeChatAllowed(e,op,chat){
+ if(!chatOK(chat)||!['send','reply'].includes(op))return false;
+ const raw=e.WALTER_CHATGPT_WRITE_CHATS;
+ if(raw===undefined)return !e.WALTER_CHATGPT_PILOT_CHAT||chat===e.WALTER_CHATGPT_PILOT_CHAT;
+ if(typeof raw!=='string'||raw.length>32000)return false;
+ let p;try{p=JSON.parse(raw);}catch{return false;}
+ if(!exactObject(p,['send','reply'])||!Object.values(p).every(list=>Array.isArray(list)&&list.length<=100&&list.every(n=>chatOK(n)&&n!=='*')))return false;
+ return p[op].includes(chat);
+}
 const actions={
  request_walter_send:'send',request_walter_reply:'reply',
 };
@@ -121,7 +130,7 @@ export async function writeCall(req,e,name,a){
  const keys=['chat','text',...(op==='reply'?['item_id']:[])];
  if(!exactObject(a,keys)||!chatOK(a.chat)||!textOK(a.text)||
     (op==='reply'&&(typeof a.item_id!=='string'||!itemRef.test(a.item_id))))return denied('Specify the exact chat, final text, and verified reply item when replying.');
- if(e.WALTER_CHATGPT_PILOT_CHAT&&a.chat!==e.WALTER_CHATGPT_PILOT_CHAT)return denied('This chat is outside the current Walter write pilot.');
+ if(!writeChatAllowed(e,op,a.chat))return denied('This chat is outside the current Walter write pilot.');
  const p={chat:a.chat,text:a.text,...(op==='reply'?{item_id:a.item_id}:{})};
  const key=await fingerprint(e,who,{op,...p});
  const before=await d.prepare("SELECT id,state,op,review_required,approved FROM walter_write_jobs WHERE owner=? AND generation=? AND digest=?").bind(who,generation,key).first();
@@ -146,8 +155,9 @@ export async function writeReview(req,e){
  const active="state='queued' AND review_required=1 AND approved IS NULL AND created>? AND expires>? AND NOT EXISTS(SELECT 1 FROM walter_write_jobs n WHERE n.owner=walter_write_jobs.owner AND n.generation=walter_write_jobs.generation AND n.draft_slot=walter_write_jobs.draft_slot AND n.rowid>walter_write_jobs.rowid)";
  const row=await d.prepare("SELECT id,owner,generation,op,sealed FROM walter_write_jobs WHERE id=? AND owner=? AND generation=? AND "+active).bind(id,who,e.WALTER_LIVE_HASH,t-600,t).first();
  if(!row||!enabled(e,row.op))return missing();
+ let p;try{p=await box(e,row.sealed,row,true);}catch{return missing();}
+ if(!writeChatAllowed(e,row.op,p.chat))return missing();
  if(req.method==='GET'){
-  let p;try{p=await box(e,row.sealed,row,true);}catch{return missing();}
   const nonce=toHex(crypto.getRandomValues(new Uint8Array(32)));
   const body='<p>Walter will send only the message shown below.</p><dl><dt>Operation</dt><dd>'+(row.op==='reply'?'Quoted reply':'Send')+'</dd><dt>Recipient</dt><dd>'+escapeHtml(p.chat)+'</dd><dt>Message</dt><dd>'+escapeHtml(p.text)+'</dd>'+(p.item_id?'<dt>Reply reference</dt><dd>'+escapeHtml(p.item_id)+'</dd>':'')+'</dl><form method="post" action="'+url.pathname+'"><input type="hidden" name="csrf" value="'+nonce+'"><button type="submit">Approve and send</button></form><p>To decline, close this page. To edit, return to ChatGPT and request a new draft.</p>';
   return page(200,'Review WhatsApp message',body,{'set-cookie':reviewCookie+'='+id+'.'+nonce+'; Max-Age=300; Secure; HttpOnly; SameSite=Strict; Path=/'});
@@ -177,6 +187,10 @@ export async function writeRoute(req,e){
   if(row.state!=='claiming')return json({...base,kind:'status',bridge_id:row.bridge_id});
   try{
    const p=await box(e,row.sealed,row,true);
+   if(!writeChatAllowed(e,row.op,p.chat)){
+    await d.prepare("UPDATE walter_write_jobs SET state='denied',claim=NULL,claimed=NULL,sealed=NULL WHERE id=? AND claim=? AND state='claiming'").bind(row.id,claim).run();
+    return json({idle:true});
+   }
    if(!row.review_required)return json({...base,kind:'draft',...p});
    const expires_at=t+45,proof=await reviewSign(e,row,p,expires_at);
    return json({...base,kind:'reviewed',...p,expires_at,proof});

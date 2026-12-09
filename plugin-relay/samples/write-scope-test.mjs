@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import {writeChatAllowed as allow} from '../dist/server/write.js';
+const env={WALTER_CHATGPT_WRITE_CHATS:JSON.stringify({send:['Self','Pilot chat'],reply:['Pilot chat']})};
+assert(allow(env,'send','Self')); assert(allow(env,'send','Pilot chat')); assert(allow(env,'reply','Pilot chat'));
+assert(!allow(env,'reply','Self')); assert(!allow(env,'send','Someone else'));
+assert(!allow({...env,WALTER_CHATGPT_WRITE_CHATS:'{broken'},'send','Pilot chat'));
+assert(!allow({...env,WALTER_CHATGPT_WRITE_CHATS:'{"send":["*"],"reply":[]}'},'send','*'));
+assert(!allow({...env,WALTER_CHATGPT_WRITE_CHATS:'{"send":["Self"]}'},'send','Self'));
+assert(allow({WALTER_CHATGPT_PILOT_CHAT:'Self'},'send','Self'));
+assert(!allow({WALTER_CHATGPT_PILOT_CHAT:'Self'},'send','Someone else'));
+console.log('Write scope matrix passed');
