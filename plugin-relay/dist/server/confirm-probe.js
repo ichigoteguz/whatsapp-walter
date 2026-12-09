@@ -10,6 +10,7 @@ const hash=async s=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-25
 const now=()=>Math.floor(Date.now()/1000);
 const bools={readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false};
 export const confirmationProbeTools=[
+ {name:'walter_test_exact_message_review',title:'Review a simulated Walter send',description:'Dry-run only. Show the native approval prompt for the exact synthetic recipient and message supplied. Never opens WhatsApp, calls a worker, or sends anything. Use only when the user explicitly asks for the exact-message dry run. Do not retry if declined, and never infer that a prompt appeared from the result.',inputSchema:{type:'object',properties:{recipient:{type:'string',enum:['Walter Test Inbox'],description:'The fictional recipient. Not a WhatsApp chat.'},message:{type:'string',enum:['Walter approval test. Nothing will be sent.','Walter approval test, edited. Nothing will be sent.'],description:'Exact synthetic message to review.'}},required:['recipient','message'],additionalProperties:false},annotations:bools},
  {name:'walter_test_native_confirmation',title:'Run Walter’s built-in confirmation test',description:'Record a harmless synthetic test receipt. No custom card, no WhatsApp access, no permission changes, no delivery. Use only when the user asks for the built-in confirmation test. Report only that the test ran; never infer or claim that ChatGPT showed a confirmation prompt from the tool result.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:bools},
  {name:'walter_test_in_chat_confirmation',title:'Test Walter’s in-chat confirmation',description:'Show a synthetic in-chat confirmation card. Use only if the user requests the confirmation button test. No WhatsApp access, permissions changes, or delivery. The user must click the button; do not call the callback yourself.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:bools,_meta:{ui:{resourceUri:uri},'openai/outputTemplate':legacyUri}},
  {name:'walter_confirm_test_button',title:'Confirm the synthetic test',description:'Widget-only. Consume one test ticket after the user clicks Confirm test. Never sends a message.',inputSchema:{type:'object',properties:{id:{type:'string',pattern:uuid.source},token:{type:'string',pattern:py.source}},required:['id','token'],additionalProperties:false},annotations:bools,_meta:{ui:{visibility:['app']},'openai/visibility':'private','openai/widgetAccessible':true}}
@@ -25,12 +26,14 @@ async function owner(req,e){
 export async function confirmationProbeCall(req,e,name,args){
  const who=await owner(req,e),d=e.WALTER_QUEUE,t=now();
  if(!who||!d)return {isError:true,...msg('denied','Owner access required.')};
- if(name==='walter_test_native_confirmation'){
-  if(args&&Object.keys(args).length)return {isError:true,...msg('invalid','No arguments are required for the test.')};
+ if(name==='walter_test_native_confirmation'||name==='walter_test_exact_message_review'){
+  const review=name==='walter_test_exact_message_review';
+  if(review ? (!args||Object.keys(args).length!==2||args.recipient!=='Walter Test Inbox'||!['Walter approval test. Nothing will be sent.','Walter approval test, edited. Nothing will be sent.'].includes(args.message)) : (args&&Object.keys(args).length))
+   return {isError:true,...msg('invalid',review?'Only the fixed synthetic recipient and message are accepted.':'No arguments are required for the test.')};
   const id=crypto.randomUUID();
   await d.prepare('DELETE FROM walter_confirmation_probe WHERE expires<=?').bind(t).run();
   const added=await d.prepare('INSERT INTO walter_confirmation_probe(id,owner,digest,expires) SELECT ?,?,?,? WHERE (SELECT COUNT(*) FROM walter_confirmation_probe WHERE owner=?)<8 RETURNING id').bind(id,who,await hash(randomToken()),t+180,who).first();
-  return added?msg('test_recorded','The built-in confirmation test ran. No WhatsApp access or messages. This result does not prove that ChatGPT showed a confirmation prompt.'):msg('busy','Please wait three minutes before testing again.');
+  return added?msg('test_recorded',review?'Simulated message reviewed for Walter Test Inbox. Nothing was sent and WhatsApp was not opened. This result alone does not prove an approval prompt appeared.':'The built-in confirmation test ran. No WhatsApp access or messages. This result does not prove that ChatGPT showed a confirmation prompt.'):msg('busy','Please wait three minutes before testing again.');
  }
  if(name==='walter_test_in_chat_confirmation'){
   const id=crypto.randomUUID(),token=randomToken();

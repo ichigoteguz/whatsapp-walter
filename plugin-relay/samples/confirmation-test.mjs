@@ -40,3 +40,14 @@ assert.equal(builtIn.structuredContent.state,'test_recorded');
 assert.match(builtIn.content[0].text,/does not prove/);
 assert.equal(builtIn._meta,undefined);
 console.log('Passed no-widget native confirmation probe.');
+
+const review=ts.find(x=>x.name==='walter_test_exact_message_review');
+assert.deepEqual(review.inputSchema.required,['recipient','message']);
+assert.equal(review.annotations.readOnlyHint,false);
+assert.equal(review._meta,undefined);
+const draft={recipient:'Walter Test Inbox',message:'Walter approval test, edited. Nothing will be sent.'};
+assert.equal((await call(request(),e,review.name,draft)).structuredContent.state,'test_recorded');
+assert.equal((await call(request(),e,review.name,{...draft,recipient:'Outside scope'})).structuredContent.state,'invalid');
+assert.equal((await call(request(),e,review.name,{...draft,message:'Outside scope'})).structuredContent.state,'invalid');
+assert.equal((await call(request(),e,review.name,{...draft,confirmed:true})).structuredContent.state,'invalid');
+console.log('Passed exact-message dry run; rejects real destinations and free-form text.');
