@@ -33,6 +33,22 @@ Requirements: Docker with Compose v2, an existing WhatsApp account and phone, an
 - **ChatGPT:** [Private connector setup and copy-ready prompts](docs/chatgpt.md). Each install connects to its own private relay. You don't paste a Walter admin key or agent key into ChatGPT.
 - **Other AI clients:** [Agent instructions](docs/agent-usage.md), [HTTP API reference](API.md), and [OpenAPI description](docs/walter-openapi.json). The direct HTTP API works for clients that can reach the bridge over a private route. It uses a separate, revocable agent token.
 
+### Timezone
+
+The Docker browser uses the host's IANA timezone from `WA_HOST_TIMEZONE`
+(or `TZ` if supplied). Docker Desktop runs in a VM, so start Walter with
+`./scripts/start-walter.ps1` from PowerShell 7 on Windows to detect the Windows
+timezone automatically. On Linux, pass the host's timezone when starting
+Compose (for example, `export TZ="$(timedatectl show -p Timezone --value)"` on
+systemd hosts). An unconfigured UTC container falls back to UTC.
+
+In **On-demand settings → Message timezone override**, leave the field blank
+to use the host, or choose a timezone such as `America/New_York`. Saving
+reopens Walter's browser with the same linked profile and applies the zone to
+future requests. Displayed message timestamps include the selected zone;
+Walter leaves missing timestamps absent. The legacy external Chrome helper
+uses its Windows timezone and does not have an override.
+
 ### Upgrade and troubleshoot
 
 Use the same Compose files, project name, volumes, and dashboard origin as your existing install. First update files, then rerun the build/start command above. Do not copy a logged-in browser profile across browser runtimes. The external Windows Chrome helper is an optional legacy path, not required for a new installation.

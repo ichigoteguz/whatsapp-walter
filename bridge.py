@@ -17,6 +17,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from flask import Flask, abort, jsonify, request, send_file
 from waitress import serve
@@ -346,7 +347,38 @@ def status():
         return {**STATE,'browser_mode':'dedicated_chrome' if HOST_BROWSER_IPC else 'docker','chat':get(c,'chat',''),'capture':False,'mode':'on_demand',
                 'send':get(c,'send','off'),'reply':get(c,'reply','off'),
                 'asr':get(c,'asr',ASR),'audio_hours':get(c,'audio_hours',24),
-                'item_days':get(c,'item_days',14)}
+                'item_days':get(c,'item_days',14),**message_timezone(c)}
+
+def valid_timezone(value):
+    if not isinstance(value,str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_+\-]*(?:/[A-Za-z0-9_+\-]+){0,3}',value) or len(value)>80:
+        return False
+    if value in ('localtime','posixrules') or value.startswith(('posix/','right/')):
+        return False
+    try:
+        ZoneInfo(value)
+        return True
+    except (ZoneInfoNotFoundError,ValueError):
+        return False
+
+def host_timezone():
+    for key in ('WA_HOST_TIMEZONE','TZ'):
+        value=os.environ.get(key)
+        if valid_timezone(value): return value
+    try:
+        value=Path('/etc/timezone').read_text(encoding='ascii').strip()
+        if valid_timezone(value): return value
+    except (OSError,UnicodeError):
+        pass
+    value=str(Path('/etc/localtime').resolve()).partition('/zoneinfo/')[2]
+    return value if valid_timezone(value) else 'Etc/UTC'
+
+def message_timezone(c):
+    override=get(c,'message_timezone','')
+    if not valid_timezone(override) or HOST_BROWSER_IPC:
+        override=''
+    system=host_timezone()
+    return {'message_timezone':override,'host_timezone':system,
+            'effective_timezone':override or system,'timezone_override_supported':not bool(HOST_BROWSER_IPC)}
 
 CONNECTOR_RUNTIME = Path('/dev/shm/walter-daily/connector.json')
 
@@ -419,13 +451,18 @@ def dashboard():
             note['transcribing_since']=now_running
         return {'checked_at':now,'connection':STATE['state'],'since':STATE['changed_at'],
                 'note':note,'last_transcribed':last,
-                'mode':'on_demand','pilot_waiting':False,'pilot_anchor_missing':False}
+                'mode':'on_demand','pilot_waiting':False,'pilot_anchor_missing':False,**message_timezone(c)}
 
 @app.post('/admin/settings')
 def settings():
     admin()
     v=js()
+    if 'message_timezone' in v:
+        zone=v['message_timezone']
+        if zone!='' and (HOST_BROWSER_IPC or not valid_timezone(zone)):
+            return {'error':'Enter a valid timezone such as America/New_York, or leave it blank to use the host timezone.'},400
     with LOCK,db() as c:
+        if 'message_timezone' in v: put(c,'message_timezone',v['message_timezone'])
         chat=v.get('chat',get(c,'chat',''))
         if not isinstance(chat,str) or len(chat)>120 or chat!=chat.strip(): abort(400)
         old=get(c,'chat','')
@@ -882,6 +919,11 @@ def browser_main():
             raise RuntimeError('Unsafe local pilot mailbox')
     while True:
         try:
+            if isinstance(b,Browser):
+                with db() as c: zone=message_timezone(c)['effective_timezone']
+                if b.timezone_id!=zone:
+                    b.close()
+                    b.timezone_id=zone
             if isinstance(b,Browser) and (b.page is None or b.page.is_closed()):
                 b.close()
                 b.start()

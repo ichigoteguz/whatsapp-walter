@@ -61,6 +61,8 @@ output,code{overflow-wrap:anywhere}.row{border-top:1px solid var(--line);margin-
 </section>
 <section><h2>On-demand settings</h2><p>Walter only opens chats when a scoped agent requests it. Opening a chat may send a read receipt.</p><label>Default chat for new keys (optional) <input id="chat" maxlength="120"></label>
 <label>HTTPS Parakeet URL <input id="asr" type="url" placeholder="https://your-server.example"></label>
+<label>Message timezone override <input id="messageTimezone" maxlength="80" list="timezoneChoices" placeholder="Use host timezone" aria-describedby="timezoneHint"></label>
+<datalist id="timezoneChoices"></datalist><p id="timezoneHint"></p>
 <label>Audio retention (hours) <input id="audioHours" type="number" min="1" max="168"></label>
 <label>Message and transcript retention (days) <input id="itemDays" type="number" min="1" max="90"></label>
 <label>New sends <select id="send"><option value="off">Off</option><option value="approve">Approve each</option><option value="auto">Allow scoped agents</option></select></label>

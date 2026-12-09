@@ -42,14 +42,22 @@ async function refresh(load=false) {
     clearPair();
     el('linkStatus').textContent=s.state==='linked'?'WhatsApp is linked.':'';
   }
+  el('messageTimezone').disabled=!s.timezone_override_supported;
+  el('timezoneHint').textContent=s.timezone_override_supported
+    ? 'Host: '+s.host_timezone+'. In use: '+s.effective_timezone+'. Leave blank to follow the host.'
+    : 'The dedicated desktop Chrome helper uses its computer’s timezone.';
   if(load) {
     for(const k of ['chat','asr','send','reply']) el(k).value=s[k];
     el('chat').readOnly=!!s.chat;
+    el('messageTimezone').value=s.message_timezone||'';
     el('audioHours').value=s.audio_hours; el('itemDays').value=s.item_days;
   }
 }
 const dashFields=['dashConnection','dashDetected','dashTranscribed','dashWork','dashElapsed','dashRetry','dashUpdated'];
-const when=t=>t?new Date(t*1000).toLocaleString():'None yet';
+const when=(t,zone)=>t?new Date(t*1000).toLocaleString(undefined,{timeZone:zone,timeZoneName:'short'}):'None yet';
+try {
+  el('timezoneChoices').replaceChildren(...Intl.supportedValuesOf('timeZone').map(zone=>Object.assign(document.createElement('option'),{value:zone})));
+} catch {}
 const elapsed=(a,b)=>{
   const s=Math.max(0,Math.floor(b-a));
   const h=Math.floor(s/3600), m=Math.floor(s/60)%60;
@@ -67,15 +75,15 @@ async function refreshDashboard(){
       transcript_pending:'Waiting for Parakeet',transcript_failed:'Transcription failed',
       audio_expired:'Audio expired before transcription',ready:'Transcript ready'};
     const waiting='Idle, waiting for an agent request';
-    show('dashConnection',d.connection.replaceAll('_',' ')+' since '+when(d.since));
-    show('dashDetected',when(n?.created));
-    show('dashTranscribed',when(d.last_transcribed));
+    show('dashConnection',d.connection.replaceAll('_',' ')+' since '+when(d.since,d.effective_timezone));
+    show('dashDetected',when(n?.created,d.effective_timezone));
+    show('dashTranscribed',when(d.last_transcribed,d.effective_timezone));
     show('dashWork',n?.transcribing_since?'Parakeet is transcribing':(n?(labels[n.state]||n.state.replaceAll('_',' ')):waiting));
     const workStart=n?.state==='audio_pending'?n.created:n?.state==='transcript_pending'?(n.transcribing_since||n.audio_at||n.created):null;
     show('dashElapsed',workStart?elapsed(workStart,d.checked_at):'Not running');
     show('dashRetry',n?.retry_at?n.tries+' failed attempts; next try in '+elapsed(d.checked_at,n.retry_at):
          n?.tries?n.tries+' failed attempt'+(n.tries===1?'':'s'):'No retries');
-    show('dashUpdated','Updated '+when(d.checked_at));
+    show('dashUpdated','Updated '+when(d.checked_at,d.effective_timezone));
     await loadConnector(false).catch(()=>{});
   } catch(e) {
     if(!el('app').hidden) el('dashUpdated').textContent='Status refresh failed. Will retry.';
@@ -254,7 +262,8 @@ el('showqr').onclick=async()=>{
 el('save').onclick=action(async()=>{
   await api('/admin/settings','POST',{chat:el('chat').value.trim(),
     asr:el('asr').value.trim(),audio_hours:Number(el('audioHours').value),item_days:Number(el('itemDays').value),
-    send:el('send').value,reply:el('reply').value});
+    send:el('send').value,reply:el('reply').value,
+    ...(!el('messageTimezone').disabled?{message_timezone:el('messageTimezone').value.trim()}:{})});
   await refresh(true);
 });
 el('issue').onclick=async()=>{

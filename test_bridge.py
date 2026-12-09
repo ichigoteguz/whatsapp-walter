@@ -101,6 +101,28 @@ class Policy(unittest.TestCase):
         self.assertEqual(self.http.get('/v1/sends/'+x.json['id'],headers=self.agent).json['state'],'unknown')
 
 
+    def test_dashboard_message_timezone_defaults_overrides_and_resets(self):
+        with patch.dict(b.os.environ,{'WA_HOST_TIMEZONE':'America/New_York'}):
+            status=lambda: self.http.get('/admin/status',headers=self.admin,base_url=self.local).json
+            save=lambda zone: self.http.post('/admin/settings',headers=self.admin,base_url=self.local,
+                json={'message_timezone':zone})
+            self.assertEqual(status()['effective_timezone'],'America/New_York')
+            self.assertEqual(save('Asia/Kolkata').status_code,200)
+            self.assertEqual(status()['effective_timezone'],'Asia/Kolkata')
+            self.assertEqual(save('../../etc/passwd').status_code,400)
+            self.assertEqual(status()['effective_timezone'],'Asia/Kolkata')
+            self.assertEqual(save('').status_code,200)
+            self.assertEqual(status()['effective_timezone'],'America/New_York')
+
+    def test_browser_passes_timezone_to_persistent_context(self):
+        from browser import Browser
+        browser=Browser(Path('/tmp'))
+        browser.timezone_id='America/New_York'
+        with patch('browser.sync_playwright') as play, patch.object(browser,'park'):
+            browser.start()
+            args=play.return_value.start.return_value.chromium.launch_persistent_context.call_args
+            self.assertEqual(args.kwargs['timezone_id'],'America/New_York')
+
 class DedicatedChrome(unittest.TestCase):
     def test_local_status_and_expired_send(self):
         from host_browser import HostBrowser, atomic_json, get_json, serve_one
@@ -556,6 +578,10 @@ class TextImport(unittest.TestCase):
                     'messages':[{'text':'Plain reply','direction':'outgoing','sent_at':'9:33 AM, 12/9/2026'},
                                 {'text':'Recent plain text','direction':'unknown','sent_at':'9:34'}],
                     'truncated':False})
+                b.timezone_id='America/New_York'
+                stamped=b.latest_text_messages('Fixture',2)['messages']
+                self.assertEqual([m['sent_at'] for m in stamped],
+                    ['9:33 AM, 12/9/2026 (America/New_York)','9:34 (America/New_York)'])
                 b.voice.assert_not_called()
                 b.download_message_media.assert_not_called()
             finally:

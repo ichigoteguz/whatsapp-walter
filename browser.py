@@ -33,6 +33,7 @@ class Browser:
         self.ctx = None
         self.page = None
         self.parked = False
+        self.timezone_id = None
 
     def start(self):
         self.pw = sync_playwright().start()
@@ -43,6 +44,8 @@ class Browser:
             # Keep Chrome's own popup blocker enabled; the automation
             # library otherwise explicitly disables it.
             geometry['ignore_default_args'] = ['--disable-popup-blocking']
+        if self.timezone_id:
+            geometry['timezone_id'] = self.timezone_id
         self.ctx = self.pw.chromium.launch_persistent_context(
             str(self.profile), headless=False, accept_downloads=True, **geometry)
         self.page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
@@ -967,6 +970,15 @@ class Browser:
         self.require_chat(name)
         if details is None:
             raise UIError('Voice message identity could not be verified')
+        if self.timezone_id:
+            def with_zone(stamp):
+                if not stamp: return stamp
+                shown=f'{stamp} ({self.timezone_id})'
+                return shown if len(shown)<=120 else stamp
+            if 'timestamps' in details:
+                details['timestamps']=[with_zone(stamp) for stamp in details['timestamps']]
+            for entry in details.get('messages',[])+details.get('context',[]):
+                if 'sent_at' in entry: entry['sent_at']=with_zone(entry['sent_at'])
         return details
 
     def latest_text_messages(self,name,count):
