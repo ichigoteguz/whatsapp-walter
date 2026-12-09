@@ -16,7 +16,7 @@ Configure `WALTER_BASE_URL` from the operator, normally `http://localhost:8790` 
 
 ## Drafting and optional writes
 
-Draft and edit in your chat, not in WhatsApp. Default to read-only. Direct API writes require their corresponding scope, the administrator's enabled send/reply mode, and explicit authorization for the exact recipient and final text. Use a unique `Idempotency-Key` for each new authorized send. Poll an existing send ID if needed; do not retry a send with unknown delivery. The **ChatGPT connector has no write tools**. Do not automatically schedule inbox polling, infer consent from a voice note, or send a reply just because one was suggested.
+Draft and edit in your chat, not in WhatsApp. Default to read-only. Direct API writes require their corresponding scope, the administrator's enabled send/reply mode, and explicit authorization for the exact recipient and final text. Use a unique `Idempotency-Key` for each new authorized send. Poll an existing send ID if needed; do not retry a send with unknown delivery. The **ChatGPT connector is read-only by default**. Optional ChatGPT send and reply tools use a separate approval-only flow; see [the ChatGPT guide](chatgpt.md#sending-and-replying). Do not automatically schedule inbox polling, infer consent from a voice note, or send a reply just because one was suggested.
 
 ## Failure handling
 
