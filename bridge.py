@@ -1,6 +1,7 @@
 """Single-owner bridge and durable queue. Browser I/O runs on one dedicated thread."""
 import base64
 import hashlib
+import hmac
 import io
 import tempfile
 import json
@@ -752,13 +753,41 @@ def approval_expired(c,row):
 
 @app.post('/v1/<op>')
 def enqueue(op):
+    return enqueue_message(op, reviewed=False)
+
+@app.post('/v1/reviewed/<op>')
+def enqueue_reviewed(op):
+    return enqueue_message(op, reviewed=True)
+
+def verify_review_proof(v, op, idem, key, now):
+    if not re.fullmatch(r'[a-f0-9]{64}', key or '') or not isinstance(v,dict):
+        return False
+    expected={'chat','text','request_id','expires_at','proof'} | ({'item_id'} if op=='reply' else set())
+    uid,exp,proof=v.get('request_id'),v.get('expires_at'),v.get('proof')
+    if (set(v)!=expected or op not in ('send','reply') or not isinstance(uid,str)
+        or not re.fullmatch(r'[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}',uid)
+        or idem!='walter-reviewed:'+uid or type(exp) is not int or not now<exp<=now+60
+        or not isinstance(proof,str) or not re.fullmatch(r'[a-f0-9]{64}',proof)
+        or any(not isinstance(v.get(k),str) for k in ('chat','text')+ (('item_id',) if op=='reply' else ()))):
+        return False
+    try:
+        payload=json.dumps(['walter-reviewed-v1',uid,op,v['chat'],v['text'],v.get('item_id',''),exp],ensure_ascii=False,separators=(',',':')).encode('utf-8')
+    except UnicodeError:
+        return False
+    want=hmac.new(bytes.fromhex(key),payload,hashlib.sha256).hexdigest()
+    return hmac.compare_digest(proof,want)
+
+def enqueue_message(op, reviewed):
     if op not in ('send','reply'): abort(404)
     v=js()
     body=v.get('text','')
     idem=request.headers.get('Idempotency-Key','')
     if not isinstance(body,str) or not body.strip() or len(body)>4000 or not re.fullmatch(r'[A-Za-z0-9._:-]{8,128}',idem): abort(400)
+    if reviewed and not verify_review_proof(v,op,idem,os.environ.get('WALTER_REVIEW_KEY',''),int(time.time())): abort(403)
+    if not reviewed and idem.startswith('walter-reviewed:'): abort(403)
     with LOCK,db() as c:
         a=agent(c)
+        if reviewed and not connector_write_key(c,a): abort(403)
         chat=v.get('chat')
         if not isinstance(chat,str) or not scope(c,a,op,chat): abort(403)
         mode=get(c,op,'off')
@@ -771,13 +800,15 @@ def enqueue(op):
                 if not target: abort(404)
                 reply=target['item_id']
             if not c.execute('SELECT 1 FROM items WHERE id=? AND chat=?',(reply,chat)).fetchone(): abort(404)
-        old=c.execute('SELECT * FROM sends WHERE agent=? AND idem=?',(a,idem)).fetchone()
+        old=(c.execute('SELECT * FROM sends WHERE idem=?',(idem,)).fetchone() if reviewed
+             else c.execute('SELECT * FROM sends WHERE agent=? AND idem=?',(a,idem)).fetchone())
         if old:
+            if old['agent']!=a: abort(409)
             if (old['op'],old['chat'],old['body'],old['reply'])!=(op,chat,body,reply): abort(409)
             return {'id':old['id'],'state':old['state']}
         if c.execute("SELECT count(*) FROM sends WHERE agent=? AND created>?",(a,int(time.time())-3600)).fetchone()[0]>=12: abort(429)
         ident=uuid.uuid4().hex
-        st='queued' if mode=='auto' and not connector_write_key(c,a) else 'pending'
+        st='queued' if reviewed or (mode=='auto' and not connector_write_key(c,a)) else 'pending'
         c.execute('INSERT INTO sends VALUES(?,?,?,?,?,?,?,?,?)',(ident,a,chat,op,body,reply,st,idem,int(time.time())))
         return {'id':ident,'state':st},202
 

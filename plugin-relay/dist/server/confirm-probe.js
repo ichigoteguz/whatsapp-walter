@@ -61,8 +61,8 @@ export async function confirmationProbeCall(req,e,name,args){
  return used?msg('confirmed','The in-chat button worked. Nothing was sent.'):msg('expired','This test has expired or was already used.');
 }
 
-const escapeHtml=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
-async function shortReviewForm(req){
+export const escapeHtml=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+export async function shortReviewForm(req){
  const reader=req.body?.getReader();
  if(!reader)return '';
  let body='',length=0;
@@ -77,7 +77,7 @@ async function shortReviewForm(req){
   }
  }catch{return '';}finally{reader.releaseLock();}
 }
-const page=(status,title,body,headers={})=>new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+escapeHtml(title)+'</title><style>:root{color-scheme:dark}body{background:#121917;color:#eef8f3;font:1rem system-ui;margin:0}main{max-width:32rem;margin:10vh auto;padding:1.5rem}h1{line-height:1.1}dd{margin:0 0 1.25rem}dt{font-weight:bold}button{font:inherit;background:#b4e9ce;color:#111a16;border:0;border-radius:.4rem;padding:.65rem 1rem}</style><main><h1>'+escapeHtml(title)+'</h1>'+body+'</main></html>',{status,headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','referrer-policy':'no-referrer','content-security-policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",'x-content-type-options':'nosniff',...headers}});
+export const page=(status,title,body,headers={})=>new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+escapeHtml(title)+'</title><style>:root{color-scheme:dark}body{background:#121917;color:#eef8f3;font:1rem system-ui;margin:0}main{max-width:32rem;margin:10vh auto;padding:1.5rem}h1{line-height:1.1}dd{margin:0 0 1.25rem;white-space:pre-wrap;overflow-wrap:anywhere}dt{font-weight:bold}button{font:inherit;background:#b4e9ce;color:#111a16;border:0;border-radius:.4rem;padding:.65rem 1rem}</style><main><h1>'+escapeHtml(title)+'</h1>'+body+'</main></html>',{status,headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','referrer-policy':'no-referrer','content-security-policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",'x-content-type-options':'nosniff',...headers}});
 export async function confirmationProbeReview(req,e){
  const url=new URL(req.url),id=url.pathname.slice(probePath.length),d=e.WALTER_QUEUE;
  const unavailable=()=>page(404,'Test link unavailable','<p>This link expired, was used, or isn’t yours.</p>');

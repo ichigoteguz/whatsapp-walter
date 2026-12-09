@@ -1,4 +1,4 @@
-"""Local write worker: queue a draft, never approve it or retry a write."""
+"""Submit a dashboard draft or forward an immutable, signed browser approval."""
 import json
 import re
 from urllib.error import HTTPError
@@ -47,10 +47,12 @@ def process(job,keys,call=request):
             return res|{'state':'unknown'}
         return res|{'state':{'queued':'dispatching'}.get(s,s) if s in
                     {'pending','queued','dispatching','sent','cancelled','unknown'} else 'unknown'}
-    if job.get('kind')!='draft':
+    reviewed=job.get('kind')=='reviewed'
+    if job.get('kind') not in ('draft','reviewed'):
         raise ValueError('unknown write request')
     chat,body,item=job.get('chat'),job.get('text'),job.get('item_id')
     expected={'request_id','claim','kind','op','chat','text'}|({'item_id'} if op=='reply' else set())
+    if reviewed: expected|={'expires_at','proof'}
     if (not key or set(job)!=expected or not exact_chat(chat) or not isinstance(body,str) or
             not body.strip() or len(body)>4000 or (op=='reply' and (not isinstance(item,str) or not REF.fullmatch(item)))):
         return res|{'state':'denied'}
@@ -63,13 +65,15 @@ def process(job,keys,call=request):
     except Exception:
         return res|{'state':'denied'} # No write attempted.
     payload={'chat':chat,'text':body}|({'item_id':item} if op=='reply' else {})
+    if reviewed:
+        payload|={'request_id':ident,'expires_at':job['expires_at'],'proof':job['proof']}
     try:
-        out=call('/v1/'+op,key,payload,'walter-chatgpt:'+ident)
+        out=call('/v1/'+('reviewed/' if reviewed else '')+op,key,payload,('walter-reviewed:' if reviewed else 'walter-chatgpt:')+ident)
     except HTTPError as exc:
         return res|{'state':'denied' if exc.code in (400,401,403,404,429) else 'unknown'}
     except Exception:
         return res|{'state':'unknown'}
     local=out.get('id')
-    if out.get('state')!='pending' or not isinstance(local,str) or not ID.fullmatch(local):
+    if out.get('state')!=('queued' if reviewed else 'pending') or not isinstance(local,str) or not ID.fullmatch(local):
         return res|{'state':'unknown'}
-    return res|{'state':'pending','bridge_id':local}
+    return res|{'state':'dispatching' if reviewed else 'pending','bridge_id':local}

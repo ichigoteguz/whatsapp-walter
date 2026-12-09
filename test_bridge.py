@@ -248,6 +248,37 @@ class DashboardPrivacy(Policy):
         self.assertEqual(self.http.post('/admin/sends/'+ident+'/approve',headers=self.admin,base_url=self.local).status_code,409)
         self.assertEqual(self.http.get('/v1/sends/'+ident,headers=auth,base_url=self.local).json['state'],'cancelled')
 
+    def test_review_proof_binds_destination_text_and_dispatches_once(self):
+        import hmac, uuid
+        from unittest.mock import patch
+        self.assertEqual(self.http.post('/admin/settings',headers=self.admin,base_url=self.local,
+            json={'send':'approve'}).status_code,200)
+        r=self.http.post('/admin/agents',headers=self.admin,base_url=self.local,
+            json={'label':'Reviewed write','ops':['send'],'chats':['Sandbox contact'],'connector_write_only':True})
+        self.assertEqual(r.status_code,201)
+        uid=str(uuid.uuid4())
+        key='1'*64
+        chat='Sandbox contact'
+        body='Exact review 🌱\nAnd a second line.'
+        exp=int(time.time())+30
+        auth={'Authorization':'Bearer '+r.json['token'],'Idempotency-Key':'walter-reviewed:'+uid}
+        sign=json.dumps(['walter-reviewed-v1',uid,'send',chat,body,'',exp],ensure_ascii=False,separators=(',',':')).encode()
+        v={'chat':chat,'text':body,'request_id':uid,'expires_at':exp,'proof':hmac.new(bytes.fromhex(key),sign,hashlib.sha256).hexdigest()}
+        post=lambda val:self.http.post('/v1/reviewed/send',headers=auth,base_url=self.local,json=val)
+        with patch.dict(b.os.environ,{'WALTER_REVIEW_KEY':key}):
+            self.assertEqual(post(v|{'text':'Changed'}).status_code,403)
+            self.assertEqual(post(v|{'chat':'Other contact'}).status_code,403)
+            self.assertEqual(post(v|{'expires_at':exp-10}).status_code,403)
+            self.assertEqual(post(v|{'proof':'0'*64}).status_code,403)
+            first=post(v)
+            self.assertEqual(first.status_code,202)
+            self.assertEqual(first.json['state'],'queued')
+            self.assertEqual(post(v).json['id'],first.json['id'])
+            transport=Mock()
+            b.dispatch(transport)
+            b.dispatch(transport)
+            transport.send.assert_called_once_with(chat,body,None)
+
 class OnDemand(Policy):
     def allow(self, ops, chats=None):
         r=self.http.post('/admin/agents',headers=self.admin,base_url=self.local,

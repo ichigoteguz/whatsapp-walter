@@ -51,7 +51,7 @@ When your ChatGPT version or workspace supports private custom writes and your W
 
 > Prepare a quoted reply in “Exact WhatsApp chat name” to the verified item you just returned. Use exactly “That works for me.” Do not send.
 
-The connector drafts for the exact named chat only. Send and Reply are separate grants and are not implied by All chats. To authorize actual delivery, review and approve the pending draft in the private Walter dashboard Outbox. Cancel a pending draft before replacing it with an edit. A draft marked unknown may already exist or may have been delivered; do not recreate it. See [optional write setup](../plugin-relay/README.md#optional-chatgpt-send-and-reply-drafts).
+The connector drafts for the exact named chat only. Send and Reply are separate grants and are not implied by All chats. In private review-link mode, ChatGPT returns a link showing the recipient and exact message. The link opens a small review page, not the dashboard. Click **Approve and send** only if everything is right, then check status from ChatGPT. Ask for a replacement draft before approving if you want edits. The older mode uses the local Outbox instead. Never recreate a draft marked unknown. See [optional write setup](../plugin-relay/README.md#optional-chatgpt-send-and-reply-drafts).
 
 ## In-chat confirmation compatibility test
 

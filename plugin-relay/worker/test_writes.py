@@ -15,6 +15,18 @@ def job(op='reply'):
                 **({'item_id':ITEM} if op=='reply' else {}))
 
 class WorkerWriteTest(unittest.TestCase):
+    def test_reviewed_draft_uses_separate_signed_endpoint(self):
+        reviewed=job()|{'kind':'reviewed','proof':'e'*64,'expires_at':123456}
+        call=Mock(side_effect=[GRANT,{'state':'queued','id':BRIDGE}])
+        out=writes.process(reviewed,{'reply':KEY},call)
+        self.assertEqual(out['state'],'dispatching')
+        self.assertEqual(call.call_args_list[1].args,('/v1/reviewed/reply',KEY,
+                         {'chat':CHAT,'text':job()['text'],'item_id':ITEM,'request_id':ID,
+                          'proof':'e'*64,'expires_at':123456},'walter-reviewed:'+ID))
+        denied=Mock(return_value=GRANT|{'chats':['Other']})
+        self.assertEqual(writes.process(reviewed,{'reply':KEY},denied)['state'],'denied')
+        self.assertEqual(denied.call_count,1)
+
     def test_reply_requires_named_grant_and_passes_exact_payload(self):
         call=Mock(side_effect=[GRANT,{'state':'pending','id':BRIDGE}])
         out=writes.process(job(),{'reply':KEY},call)

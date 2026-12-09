@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import entry from '../dist/server/index.js';
-import {writeTools,writeCall,writeRoute} from '../dist/server/write.js';
+import {writeTools,writeCall,writeRoute,writeReview} from '../dist/server/write.js';
 const d=new DatabaseSync(':memory:');
-for(const name of ['0003_walter_presence','0005_walter_write']){
+for(const name of ['0003_walter_presence','0005_walter_write','0007_walter_message_review']){
  if(name.startsWith('0003')) d.exec("CREATE TABLE walter_live_note_jobs(dummy TEXT);");
  d.exec(readFileSync(new URL('../drizzle/'+name+'.sql',import.meta.url),'utf8'));
 }
@@ -67,3 +67,36 @@ assert.equal(queued.structuredContent.operation,'reply');
 assert.equal(queued.structuredContent.state,'queued');
 assert.equal((await(await op('claim')).json()).idle,true); // only the reply grant can claim this
 console.log('Passed owner authentication, feature switches, exact immutable draft, sealed contents, dedupe, no direct approval, no claims on ambiguity, operation isolation, and polling.');
+
+const gated={...env,WALTER_CHATGPT_REVIEW:'1',WALTER_REVIEW_KEY:'3'.repeat(64)};
+const reviewedOp=(name,value={})=>writeRoute(new Request(base+'/relay/write/'+name,{method:'POST',headers:{'X-Walter-Live':key},body:JSON.stringify(value)}),gated);
+assert.equal(writeTools({...gated,WALTER_REVIEW_KEY:null}).length,0);
+const newDraft={chat:'Review test person',text:'Review <exact> & only this.'};
+const first=(await call('request_walter_send',{...newDraft,text:'Superseded'},ownerReq(),gated)).structuredContent;
+const secondDraft=(await call('request_walter_send',newDraft,ownerReq(),gated)).structuredContent;
+assert.equal(secondDraft.state,'review_required');
+assert.equal((await(await reviewedOp('claim')).json()).idle,true);
+const ownerHeaders=Object.fromEntries(ownerReq().headers);
+const review=(url,opts={})=>writeReview(new Request(url,{...opts,headers:{...ownerHeaders,...opts.headers}}),gated);
+assert.equal((await review(first.review_url)).status,404);
+assert.equal((await review(secondDraft.review_url,{headers:{authorization:'Bearer x'}})).status,404);
+const viewed=await review(secondDraft.review_url+'?utm_source=chatgpt.com');
+assert.equal(viewed.status,200);
+const html=await viewed.text();
+assert.match(html,/Review test person/);
+assert.match(html,/Review &lt;exact&gt; &amp; only this\./);
+const csrf=html.match(/name="csrf" value="([a-f0-9]{64})"/)[1];
+const confirm={method:'POST',headers:{cookie:viewed.headers.get('set-cookie').split(';')[0],origin:'null','sec-fetch-site':'same-origin','content-type':'application/x-www-form-urlencoded'},body:'csrf='+csrf};
+assert.equal((await review(secondDraft.review_url,{...confirm,headers:{...confirm.headers,origin:'https://other.invalid'}})).status,403);
+assert.equal((await review(secondDraft.review_url,confirm)).status,200);
+assert.equal((await review(secondDraft.review_url,confirm)).status,404);
+const job=await(await reviewedOp('claim')).json();
+assert.equal(job.kind,'reviewed');
+assert.equal(job.text,newDraft.text);
+assert.equal(job.chat,newDraft.chat);
+assert.equal(job.request_id,secondDraft.request_id);
+const h=await crypto.subtle.importKey('raw',Buffer.from(gated.WALTER_REVIEW_KEY,'hex'),{name:'HMAC',hash:'SHA-256'},false,['verify']);
+assert(await crypto.subtle.verify('HMAC',h,Buffer.from(job.proof,'hex'),new TextEncoder().encode(JSON.stringify(['walter-reviewed-v1',job.request_id,job.op,job.chat,job.text,'',job.expires_at]))));
+assert.equal((await(await reviewedOp('claim')).json()).idle,true);
+assert.equal((await reviewedOp('complete',{request_id:job.request_id,claim:job.claim,state:'dispatching',bridge_id:'c'.repeat(32)})).status,200);
+console.log('Passed immutable browser approval, supersession, authentication, one-time signed claim, and no dispatch on GET.');
