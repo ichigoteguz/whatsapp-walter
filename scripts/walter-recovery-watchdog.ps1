@@ -4,6 +4,7 @@ param(
     [string]$WorkerTask = 'Walter-OnDemand-Worker',
     [string]$Docker = 'C:\Program Files\Docker\Docker\resources\bin\docker.exe',
     [string]$StateFile = (Join-Path $env:LOCALAPPDATA 'Walter\recovery-watchdog.json'),
+    [switch]$RespectStoppedBridge,
     [switch]$LibraryOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -74,6 +75,10 @@ print('idle' if not busy and worker.get('state') != 'working' else 'busy')
         } catch {}
     }
     $action = Select-RecoveryAction $life $health $reason ([string]$worker) $failures $cooldown $idle
+    if ($action -eq 'start_bridge' -and $RespectStoppedBridge) {
+        $detail = 'bridge_left_stopped'
+        return
+    }
     $detail = $action
     switch ($action) {
         'start_bridge' {

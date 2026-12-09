@@ -107,3 +107,7 @@ request. The script writes a local status summary under the user's application
 data folder; `needs_approval_key` means the protected deployment configuration
 needs repair. A lost WhatsApp link has to be restored through the normal
 linking flow. Pause the watchdog before intentionally taking the bridge offline.
+
+Pass `-RespectStoppedBridge` on an on-demand host to leave a stopped bridge
+stopped. It still recovers the worker while the bridge is running. The option
+does not wake a stopped bridge when a request arrives.
