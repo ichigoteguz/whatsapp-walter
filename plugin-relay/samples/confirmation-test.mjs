@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
-import {confirmationProbeCall as call,confirmationProbeTools as ts,readConfirmationProbeResource as read,confirmationProbeResources as views} from '../dist/server/confirm-probe.js';
+import {confirmationProbeCall as call,confirmationProbeTools as ts,readConfirmationProbeResource as read,confirmationProbeResources as views,confirmationProbeReview as reviewPage} from '../dist/server/confirm-probe.js';
 const db=new DatabaseSync(':memory:');
 db.exec(readFileSync(new URL('../drizzle/0006_walter_confirmation_probe.sql',import.meta.url),'utf8'));
 const e={WALTER_OWNER_EMAIL:'test@example.invalid',WALTER_QUEUE:{prepare(stmt){const s=db.prepare(stmt);return {bind(...a){return {first:async()=>s.get(...a),run:async()=>s.run(...a)}}}}}};
@@ -51,3 +51,26 @@ assert.equal((await call(request(),e,review.name,{...draft,recipient:'Outside sc
 assert.equal((await call(request(),e,review.name,{...draft,message:'Outside scope'})).structuredContent.state,'invalid');
 assert.equal((await call(request(),e,review.name,{...draft,confirmed:true})).structuredContent.state,'invalid');
 console.log('Passed exact-message dry run; rejects real destinations and free-form text.');
+
+const link=await call(request(),e,'walter_test_review_link',{});
+assert.equal(link.structuredContent.state,'review_ready');
+const url=link.structuredContent.url;
+const auth=Object.fromEntries(request().headers);
+const view=(method='GET',headers={},body)=>reviewPage(new Request(url,{method,headers:{...auth,...headers},body}),e);
+assert.equal((await view('GET',{'oai-authenticated-user-id':'different-id'})).status,404);
+assert.equal((await view('GET',{authorization:'Bearer test'})).status,404);
+const page=await view();
+assert.equal(page.status,200);
+const html=await page.text();
+assert.match(html,/<dd>Walter Test Inbox<\/dd>/);
+assert.match(html,/<dd>Walter approval test\. Nothing will be sent\.<\/dd>/);
+const csrf=html.match(/name="csrf" value="([a-f0-9]{64})"/)[1];
+const form='csrf='+csrf;
+const reqHeaders={'origin':'https://example.invalid','sec-fetch-site':'same-origin','sec-fetch-mode':'navigate','sec-fetch-user':'?1','cookie':'__Host-walter-dry-review='+csrf,'content-type':'application/x-www-form-urlencoded','content-length':String(form.length)};
+assert.equal((await view('POST',{...reqHeaders,origin:'https://another.invalid'},form)).status,403);
+assert.equal((await view('POST',{...reqHeaders,cookie:'ignored=1'},form)).status,403);
+assert.equal((await view('GET')).status,200);
+assert.equal((await view('POST',reqHeaders,form)).status,200);
+assert.equal((await view('POST',reqHeaders,form)).status,404);
+assert.equal((await view()).status,404);
+console.log('Passed private review link: owner-only, preview does not approve, browser form, and one-time consumption.');

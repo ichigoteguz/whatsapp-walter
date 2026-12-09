@@ -9,7 +9,12 @@ const randomToken=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x
 const hash=async s=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',enc.encode(s))),x=>x.toString(16).padStart(2,'0')).join('');
 const now=()=>Math.floor(Date.now()/1000);
 const bools={readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false};
+const linkProbe='walter_test_review_link';
+const linkProbeMarker='browser-review-probe-v1';
+const probeCookie='__Host-walter-dry-review';
+const probePath='/review-test/';
 export const confirmationProbeTools=[
+ {name:linkProbe,title:'Open a simulated Walter review link',description:'Create a short-lived, private review link for a fictional recipient and message. Give the link to the user; never open or approve it on their behalf. No WhatsApp access, no permission change, no message sent.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:bools},
  {name:'walter_test_exact_message_review',title:'Review a simulated Walter send',description:'Dry-run only. Show the native approval prompt for the exact synthetic recipient and message supplied. Never opens WhatsApp, calls a worker, or sends anything. Use only when the user explicitly asks for the exact-message dry run. Do not retry if declined, and never infer that a prompt appeared from the result.',inputSchema:{type:'object',properties:{recipient:{type:'string',enum:['Walter Test Inbox'],description:'The fictional recipient. Not a WhatsApp chat.'},message:{type:'string',enum:['Walter approval test. Nothing will be sent.','Walter approval test, edited. Nothing will be sent.'],description:'Exact synthetic message to review.'}},required:['recipient','message'],additionalProperties:false},annotations:bools},
  {name:'walter_test_native_confirmation',title:'Run Walter’s built-in confirmation test',description:'Record a harmless synthetic test receipt. No custom card, no WhatsApp access, no permission changes, no delivery. Use only when the user asks for the built-in confirmation test. Report only that the test ran; never infer or claim that ChatGPT showed a confirmation prompt from the tool result.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:bools},
  {name:'walter_test_in_chat_confirmation',title:'Test Walter’s in-chat confirmation',description:'Show a synthetic in-chat confirmation card. Use only if the user requests the confirmation button test. No WhatsApp access, permissions changes, or delivery. The user must click the button; do not call the callback yourself.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:bools,_meta:{ui:{resourceUri:uri},'openai/outputTemplate':legacyUri}},
@@ -26,6 +31,15 @@ async function owner(req,e){
 export async function confirmationProbeCall(req,e,name,args){
  const who=await owner(req,e),d=e.WALTER_QUEUE,t=now();
  if(!who||!d)return {isError:true,...msg('denied','Owner access required.')};
+ if(name===linkProbe){
+  if(args&&Object.keys(args).length)return {isError:true,...msg('invalid','No arguments are required for the simulated review.')};
+  const id=crypto.randomUUID();
+  await d.prepare('DELETE FROM walter_confirmation_probe WHERE expires<=?').bind(t).run();
+  const added=await d.prepare('INSERT INTO walter_confirmation_probe(id,owner,digest,expires) SELECT ?,?,?,? WHERE (SELECT COUNT(*) FROM walter_confirmation_probe WHERE owner=?)<8 RETURNING id').bind(id,who,linkProbeMarker,t+600,who).first();
+  if(!added)return msg('busy','Too many open tests. Try again after they expire.');
+  const href=new URL(probePath+id,req.url).href;
+  return {content:[{type:'text',text:'Open the private test link to review a fictional message. It cannot send anything: '+href}],structuredContent:{state:'review_ready',url:href}};
+ }
  if(name==='walter_test_native_confirmation'||name==='walter_test_exact_message_review'){
   const review=name==='walter_test_exact_message_review';
   if(review ? (!args||Object.keys(args).length!==2||args.recipient!=='Walter Test Inbox'||!['Walter approval test. Nothing will be sent.','Walter approval test, edited. Nothing will be sent.'].includes(args.message)) : (args&&Object.keys(args).length))
@@ -45,6 +59,32 @@ export async function confirmationProbeCall(req,e,name,args){
    return {isError:true,...msg('invalid','A fresh test card is required.')};
  const used=await d.prepare('DELETE FROM walter_confirmation_probe WHERE id=? AND owner=? AND digest=? AND expires>? RETURNING id').bind(args.id,who,await hash(args.token),t).first();
  return used?msg('confirmed','The in-chat button worked. Nothing was sent.'):msg('expired','This test has expired or was already used.');
+}
+
+const escapeHtml=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const page=(status,title,body,headers={})=>new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+escapeHtml(title)+'</title><style>:root{color-scheme:dark}body{background:#121917;color:#eef8f3;font:1rem system-ui;margin:0}main{max-width:32rem;margin:10vh auto;padding:1.5rem}h1{line-height:1.1}dd{margin:0 0 1.25rem}dt{font-weight:bold}button{font:inherit;background:#b4e9ce;color:#111a16;border:0;border-radius:.4rem;padding:.65rem 1rem}</style><main><h1>'+escapeHtml(title)+'</h1>'+body+'</main></html>',{status,headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','referrer-policy':'no-referrer','content-security-policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",'x-content-type-options':'nosniff',...headers}});
+export async function confirmationProbeReview(req,e){
+ const url=new URL(req.url),id=url.pathname.slice(probePath.length),d=e.WALTER_QUEUE;
+ const unavailable=()=>page(404,'Test link unavailable','<p>This link expired, was used, or isn’t yours.</p>');
+ if(!uuid.test(id)||url.search||!d||req.headers.has('authorization')||req.headers.has('oai-sites-authorization'))return unavailable();
+ const who=await owner(req,e);
+ if(!who)return unavailable();
+ if(req.method==='GET'){
+  const exists=await d.prepare('SELECT id FROM walter_confirmation_probe WHERE id=? AND owner=? AND digest=? AND expires>?').bind(id,who,linkProbeMarker,now()).first();
+  if(!exists)return unavailable();
+  const nonce=randomToken();
+  return page(200,'Review Walter’s test message','<p>This is a simulation. Approving it will not open WhatsApp or send a message.</p><dl><dt>Recipient</dt><dd>Walter Test Inbox</dd><dt>Message</dt><dd>Walter approval test. Nothing will be sent.</dd></dl><form method="post"><input type="hidden" name="csrf" value="'+nonce+'"><button type="submit">Approve test only</button></form><p>To decline, close this page.</p>',{'set-cookie':probeCookie+'='+nonce+'; Max-Age=300; Secure; HttpOnly; SameSite=Strict; Path=/'});
+ }
+ if(req.method!=='POST')return page(405,'Method not allowed','',{Allow:'GET, POST'});
+ if(req.headers.get('origin')!==url.origin||req.headers.get('sec-fetch-site')!=='same-origin'||req.headers.get('sec-fetch-mode')!=='navigate'||req.headers.get('sec-fetch-user')!=='?1')return page(403,'Open the review link first','<p>Use the approval button on the review page.</p>');
+ if(!/^application\/x-www-form-urlencoded(?:;|$)/i.test(req.headers.get('content-type')||''))return page(400,'Invalid approval','');
+ const length=Number(req.headers.get('content-length'));
+ if(!Number.isInteger(length)||length<1||length>256)return page(400,'Invalid approval','');
+ const cookie=req.headers.get('cookie')?.split(';').map(x=>x.trim()).find(x=>x.startsWith(probeCookie+'='))?.slice(probeCookie.length+1);
+ const form=await req.formData().catch(()=>null),token=form?.get('csrf');
+ if(typeof token!=='string'||!py.test(token)||token!==cookie||Array.from(form.keys()).length!==1)return page(403,'Approval expired','<p>Reopen the review link and try again.</p>');
+ const used=await d.prepare('DELETE FROM walter_confirmation_probe WHERE id=? AND owner=? AND digest=? AND expires>? RETURNING id').bind(id,who,linkProbeMarker,now()).first();
+ return used?page(200,'Test approved','<p>Nothing was sent. WhatsApp was not opened. You can return to your chat.</p>',{'set-cookie':probeCookie+'=; Max-Age=0; Secure; HttpOnly; SameSite=Strict; Path=/'}):unavailable();
 }
 
 const html=`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Walter confirmation test</title>
