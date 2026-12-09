@@ -1,7 +1,9 @@
+import {confirmationProbeTools,confirmationProbeCall,readConfirmationProbeResource,confirmationProbeResources} from './confirm-probe.js';
 import {writeTools,writeCall,writeRoute} from './write.js';
 import {toolsFor,liveCall,liveRoute} from './live.js';
 export default {async fetch(request,env) {
   const path=new URL(request.url).pathname;
+  const probe=env.WALTER_CONFIRM_PROBE==='1'?confirmationProbeTools:[];
   if(path.startsWith('/relay/write/')) return writeRoute(request,env);
   if(path.startsWith('/relay/live/')) return liveRoute(request,env);
   if(path==='/') return new Response('WhatsApp Walter. Private on-demand voice-note relay.',{headers:{'content-type':'text/plain; charset=utf-8','cache-control':'no-store'}});
@@ -11,9 +13,12 @@ export default {async fetch(request,env) {
   try {req=await request.json();} catch {return Response.json({jsonrpc:'2.0',id:null,error:{code:-32700,message:'Parse error'}},{status:400});}
   const {method,id,params}=req||{};
   const reply=result=>Response.json({jsonrpc:'2.0',id:id??null,result},{headers:{'cache-control':'no-store'}});
-  if(method==='server/discover') return reply({supportedVersions:['2026-07-28'],capabilities:{tools:{}}});
-  if(method==='initialize') return reply({protocolVersion:params?.protocolVersion||'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'whatsapp-walter',version:'1.0.0'}});
-  if(method==='tools/list') return reply({tools:[...toolsFor(env),...writeTools(env)]});
+  if(method==='server/discover') return reply({supportedVersions:['2026-07-28'],capabilities:{tools:{},...(probe.length?{resources:{}}:{})}});
+  if(method==='initialize') return reply({protocolVersion:params?.protocolVersion||'2025-03-26',capabilities:{tools:{},...(probe.length?{resources:{}}:{})},serverInfo:{name:'whatsapp-walter',version:'1.0.0'}});
+  if(probe.length&&method==='resources/list')return reply({resources:confirmationProbeResources});
+  if(probe.length&&method==='resources/read'){const view=readConfirmationProbeResource(params);if(view)return reply(view);}
+  if(method==='tools/call'&&probe.some(t=>t.name===params?.name))return reply(await confirmationProbeCall(request,env,params.name,params.arguments));
+  if(method==='tools/list') return reply({tools:[...toolsFor(env),...writeTools(env),...probe]});
   if(method==='notifications/initialized') return new Response(null,{status:202});
   if(method==='ping') return reply({});
   if(method==='tools/call'&&writeTools(env).some(t=>t.name===params?.name)) return reply(await writeCall(request,env,params.name,params.arguments));

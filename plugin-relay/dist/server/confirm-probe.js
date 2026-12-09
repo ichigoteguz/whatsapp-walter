@@ -1,0 +1,68 @@
+/** Synthetic in-chat button diagnostic. Never calls a worker or WhatsApp. */
+const uri='ui://walter/confirmation-test.html';
+const py=/^[a-f0-9]{64}$/;
+const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const enc=new TextEncoder();
+const randomToken=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,'0')).join('');
+const hash=async s=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',enc.encode(s))),x=>x.toString(16).padStart(2,'0')).join('');
+const now=()=>Math.floor(Date.now()/1000);
+const bools={readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false};
+export const confirmationProbeTools=[
+ {name:'walter_test_in_chat_confirmation',title:'Test Walter’s in-chat confirmation',description:'Show a synthetic in-chat confirmation card. Use only if the user requests the confirmation button test. No WhatsApp access, permissions changes, or delivery. The user must click the button; do not call the callback yourself.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:bools,_meta:{ui:{resourceUri:uri},'openai/outputTemplate':uri}},
+ {name:'walter_confirm_test_button',title:'Confirm the synthetic test',description:'Widget-only. Consume one test ticket after the user clicks Confirm test. Never sends a message.',inputSchema:{type:'object',properties:{id:{type:'string',pattern:uuid.source},token:{type:'string',pattern:py.source}},required:['id','token'],additionalProperties:false},annotations:bools,_meta:{ui:{visibility:['app']},'openai/visibility':'private','openai/widgetAccessible':true}}
+];
+const msg=(state,description,extra)=>({content:[{type:'text',text:description}],structuredContent:{state},...extra});
+async function owner(req,e){
+ const id=req.headers.get('oai-authenticated-user-id')||'';
+ const email=(req.headers.get('oai-authenticated-user-email')||'').trim().toLowerCase();
+ const configured=(e.WALTER_OWNER_EMAIL||'').trim().toLowerCase();
+ if(!id||id.length>200||!((configured&&email===configured)||(e.WALTER_OWNER_ID&&id===e.WALTER_OWNER_ID)))return null;
+ return hash(id);
+}
+export async function confirmationProbeCall(req,e,name,args){
+ const who=await owner(req,e),d=e.WALTER_QUEUE,t=now();
+ if(!who||!d)return {isError:true,...msg('denied','Owner access required.')};
+ if(name==='walter_test_in_chat_confirmation'){
+  const id=crypto.randomUUID(),token=randomToken();
+  await d.prepare('DELETE FROM walter_confirmation_probe WHERE expires<=?').bind(t).run();
+  const made=await d.prepare('INSERT INTO walter_confirmation_probe(id,owner,digest,expires) SELECT ?,?,?,? WHERE (SELECT COUNT(*) FROM walter_confirmation_probe WHERE owner=?)<8 RETURNING id').bind(id,who,await hash(token),t+180,who).first();
+  return made?msg('card_ready','Use Confirm test on the card. No WhatsApp message will be sent.',{_meta:{walter_confirmation:{id,token}}}):msg('busy','Too many open cards. Wait three minutes and open one new test.');
+ }
+ if(name!=='walter_confirm_test_button'||!uuid.test(args?.id||'')||!py.test(args?.token||'')||Object.keys(args).length!==2)
+   return {isError:true,...msg('invalid','A fresh test card is required.')};
+ const used=await d.prepare('DELETE FROM walter_confirmation_probe WHERE id=? AND owner=? AND digest=? AND expires>? RETURNING id').bind(args.id,who,await hash(args.token),t).first();
+ return used?msg('confirmed','The in-chat button worked. Nothing was sent.'):msg('expired','This test has expired or was already used.');
+}
+
+const html=`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Walter confirmation test</title>
+<style>:root{color-scheme:light dark}body{font:15px system-ui;margin:0;padding:1rem}h2{font-size:1rem;margin:0}button{font:inherit;padding:.55rem .8rem;border-radius:.5rem;cursor:pointer}button[disabled]{cursor:default}</style>
+<h2>Walter · Confirm in ChatGPT</h2><p>This is a test. It will not open WhatsApp or send a message.</p><button id="go" disabled>Confirm test</button><p id="result" role="status"></p>
+<script>
+const button=document.getElementById('go'),status=document.getElementById('result');
+let ticket=null,seq=0,initialized=false;const requests=new Map();
+function accept(meta){const t=meta?.walter_confirmation;if(t?.id&&t?.token){ticket=t;button.disabled=false}}
+function send(method,params){const id=++seq;parent.postMessage({jsonrpc:'2.0',id,method,params},'*');return new Promise((resolve,reject)=>{const timeout=setTimeout(()=>{requests.delete(id);reject(Error('timeout'));},12000);requests.set(id,[v=>{clearTimeout(timeout);resolve(v)},()=>{clearTimeout(timeout);reject(Error('rejected'))}]);})}
+addEventListener('message',ev=>{
+ if(ev.source!==parent||ev.data?.jsonrpc!=='2.0')return;
+ const m=ev.data;
+ if(m.method==='ui/notifications/tool-result')accept(m.params?._meta);
+ const rec=requests.get(m.id);
+ if(rec){requests.delete(m.id);m.error?rec[1]():rec[0](m.result)}
+});
+function globals(){accept(window.openai?.toolResponseMetadata)}
+addEventListener('openai:set_globals',globals);
+globals();
+send('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'Walter confirmation test',version:'1.0.0'},appCapabilities:{}}).then(()=>{initialized=true;parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*');}).catch(()=>{});
+button.addEventListener('click',async ev=>{
+ if(!ev.isTrusted||!ticket)return;
+ const t=ticket;ticket=null;button.disabled=true;status.textContent='Verifying…';
+ try{
+  const r=initialized?await send('tools/call',{name:'walter_confirm_test_button',arguments:t}):await window.openai.callTool('walter_confirm_test_button',t);
+  status.textContent=r?.structuredContent?.state==='confirmed'?'In-chat confirmation passed. No message sent.':'Test not confirmed. Nothing was sent.';
+ }catch{status.textContent='ChatGPT did not complete this test action. Nothing was sent.'}
+});
+</script></html>`;
+export function readConfirmationProbeResource(args){
+ return args?.uri===uri?{contents:[{uri,mimeType:'text/html;profile=mcp-app',text:html,_meta:{ui:{prefersBorder:true,csp:{connectDomains:[],resourceDomains:[]}}}}]}:null;
+}
+export const confirmationProbeResources=[{uri,name:'Walter confirmation test',mimeType:'text/html;profile=mcp-app'}];

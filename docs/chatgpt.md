@@ -52,3 +52,7 @@ When your ChatGPT version or workspace supports private custom writes and your W
 > Prepare a quoted reply in “Exact WhatsApp chat name” to the verified item you just returned. Use exactly “That works for me.” Do not send.
 
 The connector drafts for the exact named chat only. Send and Reply are separate grants and are not implied by All chats. To authorize actual delivery, review and approve the pending draft in the private Walter dashboard Outbox. Cancel a pending draft before replacing it with an edit. A draft marked unknown may already exist or may have been delivered; do not recreate it. See [optional write setup](../plugin-relay/README.md#optional-chatgpt-send-and-reply-drafts).
+
+## In-chat confirmation compatibility test
+
+On a test instance, apply migration `0006_walter_confirmation_probe.sql`, set `WALTER_CONFIRM_PROBE=1`, and refresh the connector's tools. In ChatGPT, ask **Run Walter’s in-chat confirmation test. Do not send anything.** If the card appears, click **Confirm test**. A pass confirms that ChatGPT can render the card and invoke its button; it neither creates a draft nor opens or sends to WhatsApp. Live sends are not enabled by this test.
