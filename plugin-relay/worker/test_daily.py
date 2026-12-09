@@ -88,6 +88,16 @@ class TestChatScope(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'selection'):
                     daily.process(job|{'message_count':invalid},None,'read')
 
+    def test_helper_import_root_is_explicit_and_startup_failure_is_not_download_failure(self):
+        import subprocess
+        from pathlib import Path
+        with patch.dict(daily.os.environ,{'PYTHONPATH':'incorrect'}), patch('daily.can_read',return_value=True), patch(
+                'daily.subprocess.run',side_effect=subprocess.CalledProcessError(1,['fixture'])) as launch:
+            result,_=daily.process(self.job(),None,'read')
+            self.assertEqual(launch.call_args.kwargs['env']['PYTHONPATH'],str(Path(daily.__file__).resolve().parents[2]))
+            self.assertEqual(result['failure'],'configuration')
+            self.assertEqual(result['failure_reason'],'helper_error')
+
     @staticmethod
     def job():
         return dict(target=daily.SCOPED_TARGET,job_id='a'*8+'-aaaa'*3+'-'+'a'*12,claim='b'*8+'-bbbb'*3+'-'+'b'*12,chat='Chat A')

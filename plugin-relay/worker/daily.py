@@ -124,16 +124,23 @@ def process(job,chat,agent_key=None,register_reply_items=False,reply_key=None):
     pair=bool(anchor or mode=='latest_two')
     selected=(['--texts',str(message_count)] if text_only else [anchor or '--latest'] if pair else ['--batch',str(count)] if batch else
               ['--target'] if mode=='latest_voice_target' else ['--single'])
-    args=[sys.executable,str(Path(__file__).with_name('notes.py')),*selected]
+    helper=Path(__file__).resolve().with_name('notes.py')
+    # Direct script launches only put the worker directory on sys.path.
+    # The supervised worker may import via sys.path without an exported PYTHONPATH.
+    helper_env={**os.environ,'PYTHONPATH':str(helper.parents[2]),'WALTER_CHAT_NAME':chat}
+    args=[sys.executable,str(helper),*selected]
     try:
         allow_reply=not text_only and register_reply_items and can_register_reply(chat,reply_key)
-        proc=subprocess.run(args,env={**os.environ,'WALTER_CHAT_NAME':chat,'WALTER_REGISTER_REPLY_ITEMS':'1' if allow_reply else '0'},
+        proc=subprocess.run(args,env={**helper_env,'WALTER_REGISTER_REPLY_ITEMS':'1' if allow_reply else '0'},
                             capture_output=True,timeout=45 if text_only else 245 if batch else 178,check=True)
         lines=[s[8:] for s in proc.stdout.splitlines() if s.startswith(b'PAYLOAD:')]
         if len(lines)!=1: raise ValueError('output')
         payload=json.loads(base64.b64decode(lines[0],validate=True))
-    except Exception:
+    except subprocess.TimeoutExpired:
         payload={'failure':'message_not_verified' if text_only else 'download_unavailable','failure_reason':'helper_timeout','opened':True}
+    except Exception:
+        # Never expose the helper stderr. A startup/protocol failure is not an audio download failure.
+        payload={'failure':'configuration','failure_reason':'helper_error','opened':True}
     if agent_key and not can_read(chat,agent_key,audio=not text_only):
         payload={'failure':'chat_not_allowed','opened':True}
     return payload|envelope,pair
