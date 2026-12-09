@@ -71,6 +71,23 @@ class TestChatScope(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'selection'):
                 daily.process(self.job()|{'selection':'latest_voice_target','note_count':2},None,'read')
 
+    def test_text_only_has_no_reply_or_audio_scan(self):
+        raw=base64.b64encode(b'{"verified":true,"messages":[],"truncated":false}')
+        with patch('daily.can_read',return_value=True) as read, patch('daily.can_register_reply') as reply, patch(
+                'daily.subprocess.run',return_value=SimpleNamespace(stdout=b'PAYLOAD:'+raw)) as launch:
+            job=self.job()|{'selection':'latest_text_messages','message_count':25}
+            out,paired=daily.process(job,None,'read',True,'reply')
+            self.assertEqual(launch.call_args.args[0][-2:],['--texts','25'])
+            self.assertEqual(launch.call_args.kwargs['env']['WALTER_REGISTER_REPLY_ITEMS'],'0')
+            reply.assert_not_called()
+            self.assertEqual(read.call_count,2)
+            self.assertTrue(all(call.kwargs['audio'] is False for call in read.call_args_list))
+            self.assertFalse(paired)
+            self.assertEqual(out['messages'],[])
+            for invalid in (False,0,51,'1',None):
+                with self.assertRaisesRegex(ValueError,'selection'):
+                    daily.process(job|{'message_count':invalid},None,'read')
+
     @staticmethod
     def job():
         return dict(target=daily.SCOPED_TARGET,job_id='a'*8+'-aaaa'*3+'-'+'a'*12,claim='b'*8+'-bbbb'*3+'-'+'b'*12,chat='Chat A')

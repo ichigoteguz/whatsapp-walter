@@ -227,3 +227,28 @@ assert.deepEqual(batchResult.context,fixture.context);
 assert.equal(batchResult.notes[0].sent_at,'9:00 AM');
 assert.equal(batchResult.debug,undefined);
 console.log('Passed metadata-only reply targeting, bounded batch size, sent times, chronological context, and partial batches.');
+
+const textEnv={...scoped,WALTER_TEXT_IMPORT:'1'};
+const textAsk=(args)=>liveCall(scopedReq,textEnv,'request_walter_text_messages',{chat:'Fixture A',allow_read_receipt:true,...args});
+const textRoute=(route,body={})=>liveRoute(api(route,body),textEnv);
+assert((await textAsk({allow_read_receipt:false})).isError);
+for(const n of [0,51,2.5,'3',null])assert((await textAsk({message_count:n})).isError);
+const textJob=(await textAsk({message_count:25})).structuredContent;
+assert.equal(textJob.message_count,25);
+assert.equal(textJob.note_count,undefined);
+const textClaim=await (await textRoute('claim')).json();
+assert.equal(textClaim.selection,'latest_text_messages');
+assert.equal(textClaim.message_count,25);
+const textPayload={...textClaim,verified:true,truncated:false,messages:[
+ {text:'First fixture',direction:'incoming',sent_at:'9:03 AM'},
+ {text:'Second fixture',direction:'unknown'}
+]};
+assert.equal((await textRoute('complete',{...textPayload,chat:'Other'})).status,400);
+assert.equal((await textRoute('complete',{...textPayload,transcript:'Rejected'})).status,400);
+assert.equal((await textRoute('complete',textPayload)).status,200);
+const textGot=(await liveCall(scopedReq,textEnv,'get_walter_live_note',{job_id:textJob.job_id})).structuredContent;
+assert.equal(textGot.source.kind,'whatsapp_text_messages');
+assert.equal(textGot.partial,true);
+assert.deepEqual(textGot.messages,textPayload.messages);
+assert.equal(textGot.transcript,undefined);
+console.log('Passed explicit text-only scope, count, timestamps, and chronological result.');

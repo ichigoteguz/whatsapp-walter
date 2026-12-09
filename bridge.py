@@ -43,7 +43,7 @@ app.config['MAX_CONTENT_LENGTH']=32*1024
 Q=queue.Queue(maxsize=4)
 HOST_BROWSER_IPC = os.environ.get('WA_HOST_BROWSER_IPC')
 CONTAINER_CHANNEL = os.environ.get('WA_CONTAINER_BROWSER_CHANNEL') or None
-WINDOWLESS_PILOT_OPS = frozenset({'status','catalog','latest_incoming_voice','voice_pair','latest_voice_target','latest_voice_batch','sidebar_diagnostic','sidebar_layout','dismiss_sidebar_intro','sidebar_intro_state'})
+WINDOWLESS_PILOT_OPS = frozenset({'status','catalog','latest_incoming_voice','voice_pair','latest_voice_target','latest_voice_batch','latest_text_messages','sidebar_diagnostic','sidebar_layout','dismiss_sidebar_intro','sidebar_intro_state'})
 if CONTAINER_CHANNEL not in (None,'chrome'):
     raise RuntimeError('Unsupported container browser channel')
 STATE={'state':'starting','changed_at':int(time.time())}

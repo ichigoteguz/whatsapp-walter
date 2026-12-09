@@ -39,7 +39,7 @@ def fit_batch(value):
             break
     return value
 
-def go(anchor, single=False, metadata=False, count=None):
+def go(anchor, single=False, metadata=False, count=None, text_count=None):
     failure='configuration'
     opened=False
     try:
@@ -51,7 +51,7 @@ def go(anchor, single=False, metadata=False, count=None):
                 raise RuntimeError()
         if not DISPLAY or len(DISPLAY)>120 or (count is not None and (type(count) is not int or not 1<=count<=20)):
             raise RuntimeError()
-        if not metadata:
+        if not metadata and text_count is None:
             parsed=urlparse(url)
             ca=P/'asr-ca.pem'
             if (parsed.scheme!='https' or not parsed.hostname or parsed.username or parsed.password
@@ -67,6 +67,11 @@ def go(anchor, single=False, metadata=False, count=None):
         names=[name for name in catalog['chats'] if name==DISPLAY]
         if len(names)!=1 or catalog['more']:
             raise RuntimeError()
+        if text_count is not None:
+            failure='message_not_verified'
+            opened=True
+            messages=browser.latest_text_messages(DISPLAY,text_count)
+            return {'verified':True,'chat':DISPLAY,'opened':True,**messages}
         if metadata:
             failure='message_not_verified'
             opened=True
@@ -159,6 +164,8 @@ if __name__=='__main__':
             value=go(None if mode in ('--latest','--single','--target') else mode,mode=='--single',metadata=mode=='--target')
         elif len(args)==2 and args[0]=='--batch' and re.fullmatch(r'(?:[1-9]|1[0-9]|20)',args[1]):
             value=go(None,count=int(args[1]))
+        elif len(args)==2 and args[0]=='--texts' and re.fullmatch(r'(?:[1-9]|[1-4][0-9]|50)',args[1]):
+            value=go(None,text_count=int(args[1]))
         else:
             value={'failure':'configuration','opened':False}
     print('PAYLOAD:'+base64.b64encode(json.dumps(value,ensure_ascii=False).encode()).decode())

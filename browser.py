@@ -883,9 +883,9 @@ class Browser:
             raise UIError('Voice message identity could not be verified')
         return rows,notes
 
-    def voice_selection_details(self,name,notes,include_context=False):
+    def voice_selection_details(self,name,notes,include_context=False,*,text_count=None):
         self.require_chat(name)
-        details=self.page.locator('#main').evaluate(r"""(root,{notes,include_context})=>{
+        details=self.page.locator('#main').evaluate(r"""(root,{notes,include_context,text_count})=>{
           const rows=[...root.querySelectorAll('[data-id]')].filter(el=>!el.parentElement.closest('[data-id]'));
           const rowid=row=>row.getAttribute('data-id');
           if(notes.some(n=>rows.filter(r=>rowid(r)===n).length!==1)) return null;
@@ -914,37 +914,85 @@ class Browser:
             }
             return exact.size===1?[...exact][0]:undefined;
           }
+          function textMessage(row,textOnly) {
+            const media='audio,video,[aria-label*="voice message" i],[data-icon="ptt"],[data-icon*="audio-play"],[data-testid*="media-caption" i]';
+            const extra=',[aria-label*="play video" i],[data-icon="video-play"],[data-testid*="image-thumb" i],[data-testid*="video-thumb" i],[data-testid*="sticker" i],[data-testid*="document-thumb" i]';
+            if([...row.querySelectorAll(media+(textOnly?extra:''))].some(present)) return null;
+            if(textOnly && [...row.querySelectorAll('img[src^="blob:"],img[src^="data:image/"]')].some(e=>
+                present(e)&&e.clientWidth>=64&&e.clientHeight>=64&&!e.closest('[data-testid*="avatar" i]'))) return null;
+            const parts=[...row.querySelectorAll('.selectable-text,[data-testid="selectable-text"]')].filter(e=>
+                present(e)&&!e.parentElement.closest('.selectable-text,[data-testid="selectable-text"]'));
+            const text=parts.map(e=>e.innerText).join('\n').trim();
+            if(!text) return null;
+            const id=rowid(row)||'';
+            const marker=s=>[...row.querySelectorAll(s)].some(present);
+            const own=id.startsWith('true_')||row.matches('.message-out')||marker('.message-out,[data-icon="tail-out"]');
+            const incoming=id.startsWith('false_')||row.matches('.message-in')||marker('.message-in,[data-icon="tail-in"]');
+            const sent_at=time(row);
+            return {text,direction:own===incoming?'unknown':own?'outgoing':'incoming',...(sent_at?{sent_at}:{})};
+          }
+          if(text_count!==null){
+            const verified=rows.filter(r=>/^[A-Za-z0-9_@.:+\-]{1,300}$/.test(rowid(r)||''));
+            const ids=verified.map(rowid), entries=[];
+            if(new Set(ids).size!==ids.length) return null;
+            let truncated=false, used=0;
+            for(let i=verified.length-1;i>=0&&entries.length<text_count;i--){
+              const m=textMessage(verified[i],true);
+              if(!m) continue;
+              if(m.text.length>4000){m.text=Array.from(m.text).slice(0,2000).join('');truncated=true;}
+              const size=new TextEncoder().encode(JSON.stringify(m)).length;
+              if(used+size>50000){truncated=true;break;}
+              used+=size;
+              entries.push(m);
+            }
+            return {ids,messages:entries.reverse(),truncated};
+          }
           const timestamps=idx.map(i=>time(rows[i])||null);
           const context=[];
           let context_truncated=false, text_size=0;
           if(include_context) for(let slot=0;slot<idx.length-1;slot++){
             for(const row of rows.slice(idx[slot]+1,idx[slot+1])){
-              const controls=[...row.querySelectorAll('audio,video,[aria-label*="voice message" i],[data-icon="ptt"],[data-icon*="audio-play"],[data-testid*="media-caption" i]')];
-              if(controls.some(present)) continue;
-              const parts=[...row.querySelectorAll('.selectable-text,[data-testid="selectable-text"]')].filter(e=>
-                present(e)&&!e.parentElement.closest('.selectable-text,[data-testid="selectable-text"]'));
-              const text=parts.map(e=>e.innerText).join('\n').trim();
-              if(!text) continue;
-              const id=rowid(row)||'';
-              const marker=s=>[...row.querySelectorAll(s)].some(present);
-              const own=id.startsWith('true_')||row.matches('.message-out')||marker('.message-out,[data-icon="tail-out"]');
-              const incoming=id.startsWith('false_')||row.matches('.message-in')||marker('.message-in,[data-icon="tail-in"]');
-              if(context.length>=200||text.length>4000||text_size+text.length>10000){
+              const m=textMessage(row,false);
+              if(!m) continue;
+              if(context.length>=200||m.text.length>4000||text_size+m.text.length>10000){
                 context_truncated=true;
                 continue;
               }
-              text_size+=text.length;
-              const sent_at=time(row);
-              context.push({after_note_position:slot+1,text,direction:own===incoming?'unknown':own?'outgoing':'incoming',
-                ...(sent_at?{sent_at}:{})});
+              text_size+=m.text.length;
+              context.push({after_note_position:slot+1,...m});
             }
           }
           return {timestamps,context,context_truncated};
-        }""",{'notes':notes,'include_context':include_context})
+        }""",{'notes':notes,'include_context':include_context,'text_count':text_count})
         self.require_chat(name)
         if details is None:
             raise UIError('Voice message identity could not be verified')
         return details
+
+    def latest_text_messages(self,name,count):
+        if type(count) is not int or not 1<=count<=50:
+            raise UIError('Invalid message count')
+        self.open_voice_chat(name)
+        self.move_pilot_history(name,False)
+        window=self.voice_selection_details(name,[],text_count=count)
+        for _ in range(3):
+            if window['ids']:
+                break
+            self.page.wait_for_timeout(450)
+            self.move_pilot_history(name,False)
+            window=self.voice_selection_details(name,[],text_count=count)
+        until=time.monotonic()+7
+        for _ in range(9):
+            if not window['ids'] or len(window['messages'])>=count or window['truncated'] or time.monotonic()>=until:
+                break
+            if not self.load_older_pilot_rows(name):
+                break
+            candidate=self.voice_selection_details(name,[],text_count=count)
+            if candidate['ids'][-len(window['ids']):]!=window['ids']:
+                break
+            window=candidate
+        self.require_chat(name)
+        return {k:window[k] for k in ('messages','truncated')}
 
     def latest_voice_target(self,name,canonical):
         _,notes=self.latest_voice_selection(name,1,canonical)

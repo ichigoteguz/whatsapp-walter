@@ -62,15 +62,16 @@ def local_scope(agent_key):
         with build_opener(ProxyHandler({}),NoRedirect()).open(req,timeout=5) as res:
             scope=json.loads(res.read(131072))
         ops,chats=scope.get('ops'),scope.get('chats')
-        if not isinstance(ops,list) or set(ops)!={'read','audio'} or not isinstance(chats,list): return {}
+        if not isinstance(ops,list) or set(ops) not in ({'read'},{'read','audio'}) or not isinstance(chats,list): return {}
         return scope
     except Exception:
         return {}
 
-def can_read(chat,agent_key):
+def can_read(chat,agent_key,*,audio=True):
     if not exact_chat(chat): return False
     scope=local_scope(agent_key)
-    return scope.get('all_chats') is True or chat in scope.get('chats',[])
+    return ('read' in scope.get('ops',[]) and (not audio or 'audio' in scope['ops']) and
+            (scope.get('all_chats') is True or chat in scope.get('chats',[])))
 
 def report_connector(chat,agent_key,write_keys=None,enabled=None):
     v={'mode':'pilot','chat':chat} if not agent_key else {'mode':'scoped','agent_id':local_scope(agent_key).get('agent_id')}
@@ -101,35 +102,39 @@ def process(job,chat,agent_key=None,register_reply_items=False,reply_key=None):
     expected=SCOPED_TARGET if agent_key else TARGET
     if job.get('target')!=expected or not all(isinstance(job.get(k),str) and UUID.fullmatch(job[k]) for k in ('job_id','claim')):
         raise ValueError('invalid_claim')
-    envelope={k:job[k] for k in ('job_id','claim','target','after_message_id','selection','note_count') if k in job}
+    envelope={k:job[k] for k in ('job_id','claim','target','after_message_id','selection','note_count','message_count') if k in job}
+    text_only=job.get('selection')=='latest_text_messages'
     if agent_key:
         chat=job.get('chat')
-        if not can_read(chat,agent_key):
+        if not can_read(chat,agent_key,audio=not text_only):
             return envelope|{'failure':'chat_not_allowed','opened':False},False
     elif 'chat' in job:
         raise ValueError('invalid_single_chat_claim')
     anchor=job.get('after_message_id'); mode=job.get('selection')
     count=job.get('note_count')
     batch=mode=='latest_voice_batch'
-    if (mode not in (None,'latest_two','latest_voice_target','latest_voice_batch') or
+    message_count=job.get('message_count')
+    if (mode not in (None,'latest_two','latest_voice_target','latest_voice_batch','latest_text_messages') or
             (anchor is not None and (mode is not None or not isinstance(anchor,str) or not MID.fullmatch(anchor))) or
             (batch and (type(count) is not int or not 1<=count<=20)) or
-            (not batch and 'note_count' in job)):
+            (not batch and 'note_count' in job) or
+            (text_only and (type(message_count) is not int or not 1<=message_count<=50)) or
+            (not text_only and 'message_count' in job)):
         raise ValueError('invalid_selection')
     pair=bool(anchor or mode=='latest_two')
-    selected=([anchor or '--latest'] if pair else ['--batch',str(count)] if batch else
+    selected=(['--texts',str(message_count)] if text_only else [anchor or '--latest'] if pair else ['--batch',str(count)] if batch else
               ['--target'] if mode=='latest_voice_target' else ['--single'])
     args=[sys.executable,str(Path(__file__).with_name('notes.py')),*selected]
     try:
-        allow_reply=register_reply_items and can_register_reply(chat,reply_key)
+        allow_reply=not text_only and register_reply_items and can_register_reply(chat,reply_key)
         proc=subprocess.run(args,env={**os.environ,'WALTER_CHAT_NAME':chat,'WALTER_REGISTER_REPLY_ITEMS':'1' if allow_reply else '0'},
-                            capture_output=True,timeout=245 if batch else 178,check=True)
+                            capture_output=True,timeout=45 if text_only else 245 if batch else 178,check=True)
         lines=[s[8:] for s in proc.stdout.splitlines() if s.startswith(b'PAYLOAD:')]
         if len(lines)!=1: raise ValueError('output')
         payload=json.loads(base64.b64decode(lines[0],validate=True))
     except Exception:
-        payload={'failure':'download_unavailable','failure_reason':'helper_timeout','opened':True}
-    if agent_key and not can_read(chat,agent_key):
+        payload={'failure':'message_not_verified' if text_only else 'download_unavailable','failure_reason':'helper_timeout','opened':True}
+    if agent_key and not can_read(chat,agent_key,audio=not text_only):
         payload={'failure':'chat_not_allowed','opened':True}
     return payload|envelope,pair
 
@@ -191,6 +196,8 @@ def loop(base,headers,chat,agent_key=None,write_keys=None):
                     notes=payload.get('notes',[])
                     partial=len(notes)!=payload['note_count'] or any(n.get('state')!='transcribed' for n in notes) or payload.get('context_truncated') is True
                     step='batch_partial' if partial else 'batch_complete'
+                elif mode=='latest_text_messages':
+                    step='text_ready'
                 elif mode=='latest_voice_target':
                     step='target_verified'
                 else:

@@ -26,6 +26,24 @@ class TestVoiceNotes(unittest.TestCase):
                 self.assertTrue(notes.go(None,metadata=True)['reply_reference_available'])
             register.assert_called_once_with('Fixture',target['source_id'],target['message_id'])
 
+    def test_text_import_does_not_need_audio_or_asr(self):
+        with patch.object(notes,'DISPLAY','Fixture'), patch.object(notes,'db',MagicMock()), patch.object(
+                notes,'get',side_effect=lambda c,k,d: None if k=='asr' else False), patch.object(
+                notes,'HostBrowser') as host, patch.object(notes,'Client') as asr, patch.object(
+                notes,'store_voice_reply_ref') as register, patch.dict(
+                notes.os.environ,{'WA_HOST_BROWSER_IPC':'fixture','WALTER_REGISTER_REPLY_ITEMS':'1'}):
+            browser=host.return_value
+            browser.catalog.return_value={'chats':['Fixture'],'more':False}
+            messages=[{'text':'Fixture plain text','direction':'unknown'}]
+            browser.latest_text_messages.return_value={'messages':messages,'truncated':False}
+            self.assertEqual(notes.go(None,text_count=3),{'verified':True,'chat':'Fixture','opened':True,
+                                                          'messages':messages,'truncated':False})
+            browser.latest_text_messages.assert_called_once_with('Fixture',3)
+            browser.latest_incoming_voice.assert_not_called()
+            browser.latest_voice_batch.assert_not_called()
+            asr.assert_not_called()
+            register.assert_not_called()
+
     def test_batch_fitting_never_truncates_transcript_or_hides_omitted_context(self):
         words='�'*20000
         value={'notes':[{'position':i,'state':'transcribed','transcript':words} for i in (1,2,3)],

@@ -24,6 +24,14 @@ The current installation's app is called **Walter for What's App**. Its daily wo
 
 The updated relay and worker must both be installed before setting **WALTER_VOICE_WORKFLOWS=1** on the relay. Refresh the connector’s tools after deploying. MCP clients use **request_walter_reply_target** for metadata without audio, or **request_walter_voice_batch** with **note_count** for explicit transcription, then poll **get_walter_live_note**. Batch context uses **after_note_position** to place each text between ordered notes. **sent_at** is optional.
 
+## Import text only
+
+> @Walter for What's App, summarize the latest 25 text messages in “Exact WhatsApp chat name”. Skip voice notes and media. It's OK if this marks the chat as read.
+
+Walter imports the latest 1–50 plain text messages (20 by default) from the authorized chat in order, with original sent times when WhatsApp shows them. It does not download media or transcribe audio. It reports when fewer messages are available or a result was truncated. For raw text instead of a summary, ask to show the messages. No inbox monitoring and no messages sent.
+
+MCP clients call **request_walter_text_messages** with the exact named chat (in scoped mode), optional **message_count**, and **allow_read_receipt: true** only when authorized. Poll **get_walter_live_note** to fetch the text result.
+
 ## Copy-ready prompts
 
 Replace **Walter for What's App** with your connector name and **Exact WhatsApp chat name** with the chat you want. In the dashboard-controlled setup, the owner chooses which chats the connector can read when issuing its local agent key: one chat, a list of chats, or **All chats**. Choose **Read messages** and **Audio** for voice notes. The agent key stays on the Walter host, not in ChatGPT. Access is on demand and covers only the chat named in the request. Existing single-chat pilots stay limited to their configured chat until migrated. The Walter dashboard shows the effective setup under **ChatGPT connector**. Once the scoped worker is active, edit selected chats or All chats there without replacing its key.

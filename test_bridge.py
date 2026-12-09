@@ -510,6 +510,40 @@ class WhatsAppUIFixture(unittest.TestCase):
             finally:
                 chrome.close()
 
+class TextImport(unittest.TestCase):
+    def test_latest_text_excludes_media_and_quoted_content(self):
+        from browser import Browser
+        from playwright.sync_api import sync_playwright
+        with tempfile.TemporaryDirectory() as d,sync_playwright() as pw:
+            chromium=pw.chromium.launch(headless=True)
+            try:
+                b=Browser(Path(d))
+                b.page=chromium.new_page()
+                b.page.set_content("""<div id=main><header>Fixture</header>
+                  <div data-id=false_1><span class=selectable-text>Old plain message</span></div>
+                  <div data-id=false_2><button aria-label="Play voice message">Play</button>
+                    <span class=selectable-text>Exclude voice transcript</span></div>
+                  <div data-id=true_3 data-pre-plain-text="[9:33 AM, 12/9/2026] Fixture:">
+                    <span class=selectable-text>Plain reply</span><div data-testid=quoted-message>
+                    <span class=selectable-text>Exclude quoted copy</span></div></div>
+                  <div data-id=false_4><div data-testid=image-thumb>Photo</div>
+                    <span class=selectable-text>Exclude media caption</span></div>
+                  <div data-id=opaque_5><span data-testid=selectable-text>Recent plain text</span>
+                    <span data-testid=msg-time>9:34</span></div>
+                </div>""")
+                b.open_voice_chat=Mock()
+                b.move_pilot_history=Mock()
+                b.voice=Mock()
+                b.download_message_media=Mock()
+                self.assertEqual(b.latest_text_messages('Fixture',2),{
+                    'messages':[{'text':'Plain reply','direction':'outgoing','sent_at':'9:33 AM, 12/9/2026'},
+                                {'text':'Recent plain text','direction':'unknown','sent_at':'9:34'}],
+                    'truncated':False})
+                b.voice.assert_not_called()
+                b.download_message_media.assert_not_called()
+            finally:
+                chromium.close()
+
 class ExplicitVoiceSelection(unittest.TestCase):
     def test_target_has_no_download_and_partial_batch_keeps_newest_order(self):
         from browser import Browser
