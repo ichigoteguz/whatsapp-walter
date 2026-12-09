@@ -6,8 +6,8 @@ const db=new DatabaseSync(':memory:');
 db.exec(readFileSync(new URL('../drizzle/0006_walter_confirmation_probe.sql',import.meta.url),'utf8'));
 const e={WALTER_OWNER_EMAIL:'test@example.invalid',WALTER_QUEUE:{prepare(stmt){const s=db.prepare(stmt);return {bind(...a){return {first:async()=>s.get(...a),run:async()=>s.run(...a)}}}}}};
 const request=(id='test-owner',email=e.WALTER_OWNER_EMAIL)=>new Request('https://example.invalid/mcp',{headers:{'oai-authenticated-user-id':id,'oai-authenticated-user-email':email}});
-const init=ts[0].name,confirm=ts[1].name;
-assert.deepEqual(ts[1]._meta.ui.visibility,['app']);
+const init='walter_test_in_chat_confirmation',confirm='walter_confirm_test_button';
+assert.deepEqual(ts.find(x=>x.name===confirm)._meta.ui.visibility,['app']);
 assert((await call(request('guest','guest@example.invalid'),e,init,{})).isError);
 const card=await call(request(),e,init,{});
 assert.equal(card.structuredContent.state,'card_ready');
@@ -31,3 +31,12 @@ assert.equal(read({uri:'ui://walter/confirmation-test.html'}).contents[0].mimeTy
 assert.equal(read({uri:views[0].uri},{WALTER_WIDGET_ORIGIN:'https://example.invalid'}).contents[0]._meta.ui.domain,'https://example.invalid');
 assert.equal(read({uri:'ui://walter/unknown.html'}),null);
 console.log('Passed owner binding, separate widget ticket, token hash, expiry, and single use. No worker transport.');
+
+const native=ts.find(x=>x.name==='walter_test_native_confirmation');
+assert.equal(native.annotations.readOnlyHint,false);
+assert.equal(native._meta,undefined);
+const builtIn=await call(request(),e,native.name,{});
+assert.equal(builtIn.structuredContent.state,'test_recorded');
+assert.match(builtIn.content[0].text,/does not prove/);
+assert.equal(builtIn._meta,undefined);
+console.log('Passed no-widget native confirmation probe.');

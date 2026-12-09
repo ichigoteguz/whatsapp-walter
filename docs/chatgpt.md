@@ -56,3 +56,5 @@ The connector drafts for the exact named chat only. Send and Reply are separate 
 ## In-chat confirmation compatibility test
 
 On a test instance, apply migration `0006_walter_confirmation_probe.sql`, set `WALTER_CONFIRM_PROBE=1`, and refresh the connector's tools. In ChatGPT, ask **Run Walter’s in-chat confirmation test. Do not send anything.** If the card appears, click **Confirm test**. A pass confirms that ChatGPT can render the card and invoke its button; it neither creates a draft nor opens or sends to WhatsApp. Live sends are not enabled by this test.
+
+If ChatGPT cannot open the custom card, ask **Run Walter’s built-in confirmation test. Don’t open WhatsApp or send anything.** The test records only a synthetic receipt. A successful receipt alone does not establish that the client showed an approval prompt; look for ChatGPT’s own confirmation step. It does not authorize or enable live sends.
