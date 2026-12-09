@@ -675,7 +675,7 @@ class ConnectorBrowserWrite(unittest.TestCase):
                       const body=editor.innerText;
                       editor.textContent='';
                       document.querySelector('footer').insertAdjacentHTML('beforebegin',
-                        '<div data-id="ABC0004" data-testid="conv-msg-ABC0004"><div data-virtualized><span data-icon="tail-out"></span><div data-testid="msg-container"><div data-pre-plain-text=""><span dir="ltr" data-testid="selectable-text"></span></div><div data-testid="msg-meta"></div></div></div></div>');
+                        '<div data-id="ABC0004" data-testid="conv-msg-ABC0004"><div data-virtualized><div data-testid="msg-container"><div data-pre-plain-text=""><span dir="ltr" data-testid="selectable-text"></span></div><div data-testid="msg-meta"><span aria-label=" Read "></span></div></div></div></div>');
                       document.querySelector('[data-id=ABC0004] [data-testid=selectable-text]').textContent=body;
                     });
                   </script>""")
@@ -691,7 +691,7 @@ class ConnectorBrowserWrite(unittest.TestCase):
             chromium=pw.chromium.launch(headless=True)
             try:
                 page=chromium.new_page()
-                for incoming in ('stale', 'legacy', 'modern', 'quoted'):
+                for incoming in ('stale', 'legacy', 'modern', 'quoted', 'pending'):
                     with self.subTest(incoming=incoming):
                         browser=Browser(Path('/tmp'))
                         browser.page=Mock(wraps=page)
@@ -714,7 +714,7 @@ class ConnectorBrowserWrite(unittest.TestCase):
                               if(INCOMING!=='stale') document.querySelector('footer').insertAdjacentHTML('beforebegin',
                                 INCOMING==='legacy'
                                 ? '<div class="message-in" data-id="false_new"><span class="selectable-text">Approved text</span></div>'
-                                : '<div data-id="ABC0004"><div data-testid="quoted-message"><span data-icon="tail-out"></span></div><span data-testid="selectable-text">Approved text</span>'+(INCOMING==='modern'?'<span data-icon="tail-in"></span>':'')+'</div>');
+                                : '<div data-id="ABC0004"><div data-testid="quoted-message"><span data-icon="tail-out"></span></div><span data-testid="selectable-text">Approved text</span>'+(INCOMING==='modern'?'<span data-icon="tail-in"></span>':INCOMING==='pending'?'<span data-icon="tail-out"></span><div data-testid="msg-meta"><span aria-label=" Pending "></span></div>':'')+'</div>');
                             });
                           </script>""".replace('INCOMING',repr(incoming)))
                         with self.assertRaises(TimeoutError):

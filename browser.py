@@ -1020,9 +1020,12 @@ class Browser:
           const marker = selector => [...row.querySelectorAll(selector)].some(chromeOnly);
           const incoming = id.startsWith('false_') || row.matches('.message-in') ||
               row.querySelector('.message-in') || marker('[data-icon="tail-in"]');
+          const meta = [...row.querySelectorAll('[data-testid="msg-meta"] [aria-label], [data-testid="msg-meta"][aria-label]')];
+          const sentState = meta.some(e=>chromeOnly(e) &&
+              /^(?:sent|delivered|read)$/i.test((e.getAttribute('aria-label') || '').trim()));
           const outgoing = id.startsWith('true_') || row.matches('.message-out') ||
-              row.querySelector('.message-out') || marker('[data-icon="tail-out"]') ||
-              marker('[data-testid="msg-meta"] [data-icon="msg-check"], [data-testid="msg-meta"] [data-icon="msg-dblcheck"], [data-testid="msg-meta"] [aria-label="Sent" i], [data-testid="msg-meta"] [aria-label="Delivered" i], [data-testid="msg-meta"] [aria-label="Read" i]');
+              row.querySelector('.message-out') || sentState ||
+              marker('[data-testid="msg-meta"] [data-icon="msg-check"], [data-testid="msg-meta"] [data-icon="msg-dblcheck"]');
           if (before.includes(id) || incoming || !outgoing) return false;
           const textSelector='.selectable-text,[data-testid="selectable-text"]';
           const parts=[...row.querySelectorAll(textSelector)].filter(e=>
