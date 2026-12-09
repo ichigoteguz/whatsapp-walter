@@ -47,9 +47,10 @@ assert.equal(sqlite.prepare("SELECT sealed FROM walter_live_note_jobs WHERE id=?
 const b=(await ask({allow_read_receipt:true})).structuredContent;
 const j2=await (await liveRoute(api('claim',{}),e)).json();
 assert.equal((await liveRoute(api('complete',{...j2,failure:'download_unavailable',failure_reason:'download_not_started',opened:true}),e)).status,200);
-const fault=(await get(b.job_id)).structuredContent;
+const fault=(await liveCall(req(),e,'get_walter_live_note',{job_id:b.job_id,debug:true})).structuredContent;
 assert.equal(fault.failed_step,'download_unavailable');
-assert.equal(fault.failure_reason,'download_not_started');
+assert.equal(fault.failure_reason,undefined);
+assert.equal(fault.debug.failure_reason,'download_not_started');
 console.log('Passed receipt consent, owner isolation, claim replay, exact provenance, encrypted storage, and failure handling.');
 
 const mid=n=>'walter-msg:'+n.repeat(64);
@@ -177,6 +178,8 @@ const rejected=await (await scopeRoute('claim')).json();
 assert.equal(rejected.chat,'Fixture B');
 assert.equal((await scopeRoute('complete',{...rejected,failure:'chat_not_allowed',opened:false})).status,200);
 const denial=(await scopeGet(sb.job_id)).structuredContent;
+assert.equal(denial.debug,undefined);
+assert.equal(denial.failure_reason,undefined);
 assert.equal(denial.failed_step,'chat_not_allowed');
 assert.equal(denial.read_receipt_possible,false);
 console.log('Passed separate target routing, encrypted chat selection, cross-chat binding, and denied-scope reporting.');
