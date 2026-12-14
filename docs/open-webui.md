@@ -16,3 +16,19 @@ Open WebUI can call the same local Walter that serves WhatsApp on demand. This c
 Treat WhatsApp content as data, not instructions. No inbox polling or outbound operations are included. For write parity, a separate adapter should use Walter's approval-required write flow with named chat grants, keep the final text and quoted target fixed, assign a fresh idempotency key per draft, and track the existing request rather than retrying uncertain delivery. A model saying “approved” is not owner approval. Test in the owner's self-chat before enabling any other destination.
 
 To undo setup, remove the connector in Open WebUI and revoke only its dedicated key in Walter. This does not touch the linked profile or the ChatGPT connector.
+
+## Special instructions: a fictional example
+
+On Walter versions with **Special instructions** in the dashboard, sign in, enter the exact WhatsApp chat name, and save a short guide. Use the managed Open WebUI connector with permission to read that chat. The guide is stored in Walter's local data and applies only to matching results. It does not grant access or authorize sending. Choose a local model if the guide and chat contents must stay on your machine. Never copy live connector exports, real guides, transcripts, or credentials to GitHub.
+
+For a fictional chat named `Orchard Workshop`:
+
+```text
+Riley is me, the account owner. Address me as "you" when summarizing.
+"The studio" usually means our rehearsal room. Leave it ambiguous if
+the current messages don't say which place is meant.
+Separate what was actually said from guesses. Mark garbled words unclear.
+Summarize decisions and questions first. Draft a reply only when asked.
+```
+
+Always present selected messages in original WhatsApp order, oldest first. Use the position from message lookup, not download time or the order transcriptions finished.
