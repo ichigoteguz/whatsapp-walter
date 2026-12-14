@@ -634,18 +634,28 @@ class Browser:
         self.require_chat(name)
         return self.download_message_media(self.message(source_id),'voice',where)
 
-    def recent(self, name, limit):
-        self.select_chat(name)
-        return self.page.locator('#main').evaluate(r"""(root,limit)=>{
+    def recent_snapshot(self, name):
+        self.require_chat(name)
+        return self.page.locator('#main').evaluate(r"""root=>{
           const visible = e => e && !!e.getClientRects().length;
+          const bounds=root.getBoundingClientRect();
           const rows = [...root.querySelectorAll('[data-id]')].filter(e =>
               !e.parentElement.closest('[data-id]') &&
               /^[A-Za-z0-9_@.:+\-]{1,300}$/.test(e.getAttribute('data-id') || ''));
-          return rows.slice(-Number(limit)).flatMap(r=>{
+          return rows.map(r=>{
             const id = r.getAttribute('data-id');
-            const own = id.startsWith('true_') || r.matches('.message-out') || !!r.querySelector('.message-out');
-            const incoming = id.startsWith('false_') || r.matches('.message-in') || !!r.querySelector('.message-in');
-            const voice = r.querySelector('button[aria-label*="voice message" i],[data-icon*="audio-play"],[data-icon="ptt"]');
+            const own = id.startsWith('true_') || !!r.closest('.message-out') || !!r.querySelector('.message-out');
+            const incoming = id.startsWith('false_') || !!r.closest('.message-in') || !!r.querySelector('.message-in');
+            const controls = [...r.querySelectorAll('[aria-label*="voice message" i],[data-icon*="audio-play"],[data-icon^="ptt"]')];
+            const candidates=controls.filter(e=>!e.closest('[data-testid*="quoted" i],[data-testid*="reply-preview" i]'));
+            const voice=candidates.length>0;
+            // Match the dedicated voice selector's left-side check only for
+            // rendered audio controls with no reliable DOM direction marker.
+            const leftVoice=candidates.some(e=>{
+              const rect=e.getBoundingClientRect();
+              return rect.width>0 && bounds.width>0 &&
+                (rect.left+rect.width/2-bounds.left)/bounds.width<.40;
+            });
             const video = r.querySelector('video,[aria-label*="play video" i],[data-icon="media-play"],[data-icon="video-play"]');
             const image = [...r.querySelectorAll('img')].some(e=>visible(e) &&
                 /^(blob:|data:image\/)/i.test(e.getAttribute('src') || '') &&
@@ -655,16 +665,74 @@ class Browser:
                 !e.parentElement.closest('.selectable-text,[data-testid*="quoted" i]'));
             const text = parts.map(e=>e.innerText).join('\n').trim().slice(0,16000);
             const kind = voice?'voice':video?'video':image?'image':text?'text':null;
-            return kind ? [{id,kind,text,direction:own?'outgoing':incoming?'incoming':'unknown'}] : [];
+            return {id,kind,text,direction:own?'outgoing':incoming||leftVoice?'incoming':'unknown'};
           });
-        }""", limit)
+        }""")
+
+
+    @staticmethod
+    def merge_recent_history(older, newer):
+        """Join adjacent DOM windows only when their message identities overlap."""
+        o=[r['id'] for r in older]
+        n=[r['id'] for r in newer]
+        if len(set(o))!=len(o) or len(set(n))!=len(n):
+            return None
+        for overlap in range(min(len(o),len(n)),0,-1):
+            if o[-overlap:]==n[:overlap] and not set(o[:-overlap]).intersection(n):
+                return older[:-overlap]+newer
+        return None
+
+    def recent(self, name, limit):
+        self.open_voice_chat(name)
+        self.move_pilot_history(name,False)
+        rows=self.recent_snapshot(name)
+        # A verified header can be visible before the oldest recent bubbles sync.
+        for _ in range(3):
+            if len(rows)>=limit: break
+            self.page.wait_for_timeout(450)
+            self.move_pilot_history(name,False)
+            rows=self.recent_snapshot(name)
+        deadline=time.monotonic()+6
+        for _ in range(7):
+            if not rows or len(rows)>=limit or time.monotonic()>=deadline:
+                break
+            if not self.load_older_pilot_rows(name):
+                break
+            candidate=self.recent_snapshot(name)
+            joined=self.merge_recent_history(candidate,rows)
+            if joined is None:
+                break
+            rows=joined
+        self.require_chat(name)
+        return [r for r in rows[-limit:] if r['kind']]
 
     def media(self, name, source_id, kind, where):
         if kind not in EXTENSIONS:
             raise UIError('Unsupported media type')
-        self.select_chat(name)
+        try:
+            self.require_chat(name)
+        except UIError:
+            self.open_voice_chat(name)
+        # An exact, previously verified voice item can be outside the current
+        # viewport but inside the same chat's recent history. Never substitute.
+        try:
+            row=self.message(source_id)
+        except UIError:
+            if kind!='voice': raise
+            self.move_pilot_history(name,False)
+            row=None
+            for _ in range(8):
+                self.require_chat(name)
+                try:
+                    row=self.message(source_id)
+                    break
+                except UIError:
+                    if not self.load_older_pilot_rows(name):
+                        break
+            if row is None:
+                raise UIError('Original message is not visible')
         self.require_chat(name)
-        return self.download_message_media(self.message(source_id),kind,where)
+        return self.download_message_media(row,kind,where)
 
     def open_download_menu(self,row):
         # WhatsApp exposes a bubble's own menu on hover. Right-click is only
