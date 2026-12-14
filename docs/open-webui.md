@@ -1,6 +1,6 @@
 # Walter for Open WebUI (read-only preview)
 
-Open WebUI can call the same local Walter that serves WhatsApp on demand. This connection does not replace the ChatGPT connector, require another WhatsApp login, or send messages. The import is ready for a test on your own deployment; the live Open WebUI flow has not yet been verified.
+Open WebUI can call the same local Walter that serves WhatsApp on demand. This connection does not replace the ChatGPT connector, require another WhatsApp login, or send messages. A live Open WebUI 0.14.0 pilot on Windows reached Walter and retrieved a fresh text from a named self-chat. Transcription and write workflows were not tested in that pilot.
 
 1. Start Walter and open its dashboard. Under **Agent keys**, create a separate revocable key for Open WebUI, limited to one named test chat. Give it read permission and, only if needed, voice-note transcription permission. Leave media, Send, and Reply off. Do not reuse an admin, relay, or ChatGPT key.
 2. In [Open WebUI's OpenAPI connector settings](https://docs.openwebui.com/features/tools/openapi-servers/), choose **Settings → Integrations → Tools → Connectors → + → OpenAPI** as an administrator. Versions may label this differently. Enter a private Walter base URL that the Open WebUI backend can reach. If both services share a private Docker network, use Walter's service name and internal port. If they do not, verify backend reachability first; Docker's localhost points at Open WebUI itself. Do not publish Walter or disable TLS verification to make this work.
