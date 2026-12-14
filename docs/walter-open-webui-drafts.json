@@ -1,0 +1,138 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Walter approval-required drafts",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/v1/drafts/send": {
+      "post": {
+        "operationId": "prepareWalterSendDraft",
+        "description": "Prepare one draft only. The owner must separately approve it in Walter Outbox. Do not claim delivery.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "chat",
+                  "text",
+                  "draft_ref"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "chat": {
+                    "type": "string",
+                    "description": "Exact authorized chat name."
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000,
+                    "description": "Exact final plain text."
+                  },
+                  "draft_ref": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "New UUIDv4 for this draft. Reuse this value and identical fields if the response is uncertain."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Existing draft"
+          },
+          "202": {
+            "description": "Approval pending"
+          },
+          "409": {
+            "description": "Conflicting reuse of the same reference"
+          }
+        }
+      }
+    },
+    "/v1/drafts/reply": {
+      "post": {
+        "operationId": "prepareWalterReplyDraft",
+        "description": "Prepare one draft only. The owner must separately approve it in Walter Outbox. Do not claim delivery.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "chat",
+                  "text",
+                  "draft_ref",
+                  "item_id"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "chat": {
+                    "type": "string",
+                    "description": "Exact authorized chat name."
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000,
+                    "description": "Exact final plain text."
+                  },
+                  "draft_ref": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "New UUIDv4 for this draft. Reuse this value and identical fields if the response is uncertain."
+                  },
+                  "item_id": {
+                    "type": "string",
+                    "description": "Verified item ID from the same chat. Never guess or substitute an unquoted send."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Existing draft"
+          },
+          "202": {
+            "description": "Approval pending"
+          },
+          "409": {
+            "description": "Conflicting reuse of the same reference"
+          }
+        }
+      }
+    },
+    "/v1/sends/{id}": {
+      "get": {
+        "operationId": "checkWalterDraftStatus",
+        "description": "Read the existing draft status without sending or opening WhatsApp.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Draft state"
+          },
+          "404": {
+            "description": "Not found for this key"
+          }
+        }
+      }
+    }
+  }
+}

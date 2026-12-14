@@ -423,6 +423,50 @@ class OnDemand(Policy):
             self.assertEqual(tuple(row),('My edited reply','replytarget'))
 
 
+class ConnectorDraftAPI(Policy):
+    def test_openapi_body_reference_requires_scoped_approval(self):
+        self.config(send='auto',reply='auto')
+        issued=self.http.post('/admin/agents',headers=self.admin,base_url=self.local,json={
+            'label':'Fixture writer','ops':['send','reply'],'chats':['Sandbox contact'],'connector_write_only':True})
+        self.assertEqual(issued.status_code,201)
+        auth={'Authorization':'Bearer '+issued.json['token']}
+        ref='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        data={'chat':'Sandbox contact','text':'Exact draft','draft_ref':ref}
+        route='/v1/drafts/send'
+        self.assertEqual(self.http.post(route,headers={'Authorization':self.agent['Authorization']},json=data).status_code,403)
+        self.assertEqual(self.http.post(route,headers=auth,json=data|{'chat':'Other'}).status_code,403)
+        self.assertEqual(self.http.post(route,headers=auth,json=data|{'draft_ref':'invalid'}).status_code,400)
+        self.assertEqual(self.http.post(route,headers=auth,json=data|{'approved':True}).status_code,400)
+        self.assertEqual(self.http.post(route,headers=auth|{'Idempotency-Key':'static-header'},json=data).status_code,400)
+        self.assertEqual(self.http.post('/v1/send',headers=auth|{'Idempotency-Key':'walter-draft:'+ref},json=data).status_code,403)
+        made=self.http.post(route,headers=auth,json=data)
+        self.assertEqual(made.status_code,202)
+        self.assertEqual(made.json['state'],'pending')
+        self.assertEqual(self.http.post(route,headers=auth,json=data).json,made.json)
+        self.assertEqual(self.http.post(route,headers=auth,json=data|{'text':'changed'}).status_code,409)
+        with b.db() as c:
+            c.execute("INSERT INTO items(id,chat,source,kind,state,created) VALUES(?,?,?,?,?,?)",
+                      ('fixture-target','Sandbox contact','fixture_source','text','available',int(time.time())))
+        quoted=data|{'draft_ref':'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeef','item_id':'fixture-target'}
+        self.assertEqual(self.http.post('/v1/drafts/reply',headers=auth,json=quoted|{'item_id':'wrong'}).status_code,404)
+        reply=self.http.post('/v1/drafts/reply',headers=auth,json=quoted)
+        self.assertEqual(reply.status_code,202)
+        self.assertEqual(reply.json['state'],'pending')
+        self.assertNotEqual(made.json['id'],reply.json['id'])
+        with b.db() as c:
+            row=c.execute('SELECT body,reply FROM sends WHERE id=?',(reply.json['id'],)).fetchone()
+            self.assertEqual(tuple(row),('Exact draft','fixture-target'))
+        browser=Mock()
+        b.dispatch(browser)
+        browser.send.assert_not_called()
+        self.assertEqual(self.http.get('/v1/sends/'+reply.json['id'],headers=auth).json['state'],'pending')
+        self.http.post('/admin/sends/'+reply.json['id']+'/approve',headers=self.admin,base_url=self.local)
+        self.http.delete('/admin/agents/'+issued.json['id'],headers=self.admin,base_url=self.local)
+        b.dispatch(browser)
+        browser.send.assert_not_called()
+        self.assertEqual(self.http.get('/v1/sends/'+reply.json['id'],headers=auth).status_code,401)
+
+
 class WhatsAppUIFixture(unittest.TestCase):
     def test_full_unlinked_viewport_only_and_no_fresh_reload(self):
         import struct
@@ -871,13 +915,65 @@ class ConnectorBrowserWrite(unittest.TestCase):
             browser.send('Sandbox contact','Approved text',None)
         editor.press.assert_not_called()
 
+    def test_reply_accepts_nested_menu_and_verified_cancel(self):
+        from browser import Browser, UIError
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            chrome=pw.chromium.launch(headless=True)
+            try:
+                for extra in ('','<div role="menu"><button role="menuitem">Reply</button></div>'):
+                    page=chrome.new_page()
+                    bridge=Browser(Path('/tmp'))
+                    bridge.page=page
+                    bridge.select_chat=Mock()
+                    bridge.require_chat=Mock()
+                    page.set_content('''
+                      <div id="main">
+                        <div data-id="true_fixture"><button aria-label="Message options">Menu</button></div>
+                        <div id="popup" role="menu" hidden>
+                          <div role="menu"><button id="reply" role="menuitem">Reply</button></div>
+                          EXTRA
+                        </div>
+                        <footer><div contenteditable="true"></div></footer>
+                      </div>
+                      <script>
+                        window.presses=0;
+                        document.querySelector('[data-id] button').onclick=()=>popup.hidden=false;
+                        reply.onclick=()=>{
+                          popup.hidden=true;
+                          document.querySelector('footer').insertAdjacentHTML('afterbegin',
+                            '<span data-testid="quoted-message">Original fixture text</span><button aria-label="Cancel">×</button>');
+                        };
+                        const editor=document.querySelector('[contenteditable]');
+                        editor.addEventListener('keydown',e=>{
+                          if(e.key!=='Enter')return;
+                          e.preventDefault();
+                          window.presses++;
+                          if(!document.querySelector('footer [data-testid="quoted-message"]'))return;
+                          document.querySelector('footer').insertAdjacentHTML('beforebegin',
+                            '<div class="message-out" data-id="true_new"><span class="selectable-text">Approved fixture text</span></div>');
+                          editor.textContent='';
+                        });
+                      </script>
+                    '''.replace('EXTRA',extra))
+                    if extra:
+                        with self.assertRaises(Exception):
+                            bridge.send('Sandbox contact','Approved fixture text','true_fixture')
+                        self.assertEqual(page.evaluate('window.presses'),0)
+                    else:
+                        bridge.send('Sandbox contact','Approved fixture text','true_fixture')
+                        self.assertEqual(page.evaluate('window.presses'),1)
+                    page.close()
+            finally:
+                chrome.close()
+
     def test_reply_fails_closed_when_quote_preview_is_absent(self):
         from browser import Browser, UIError
         browser=Browser(Path('/tmp'))
         browser.page=Mock()
         browser.select_chat=Mock()
         browser.require_chat=Mock()
-        browser.open_menu=Mock()
+        browser.open_download_menu=Mock()
         browser.message=Mock()
         editor=browser.page.locator.return_value
         editor.count.return_value=1

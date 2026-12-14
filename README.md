@@ -96,3 +96,7 @@ Configure the [private relay and worker](plugin-relay/README.md#optional-chatgpt
 Walter works on demand. It doesn’t need a watchdog or inbox polling, but your computer and Docker must be running to answer a request. Keep the dashboard on localhost or behind an authenticated private HTTPS/VPN connection. Never publish the Docker port directly.
 
 [Character sheet](docs/art/Walter-mascot-character-sheet.png) · [Contributing and release privacy](docs/release-privacy.md)
+
+## Open WebUI
+
+Use the [Open WebUI setup guide](docs/open-webui.md) for private read-only access and, optionally, a separate connector that prepares drafts for owner approval.

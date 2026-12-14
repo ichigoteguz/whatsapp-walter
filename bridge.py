@@ -821,17 +821,30 @@ def verify_review_proof(v, op, idem, key, now):
     want=hmac.new(bytes.fromhex(key),payload,hashlib.sha256).hexdigest()
     return hmac.compare_digest(proof,want)
 
-def enqueue_message(op, reviewed):
+@app.post('/v1/drafts/<op>')
+def enqueue_connector_draft(op):
+    return enqueue_message(op, reviewed=False, draft=True)
+
+def enqueue_message(op, reviewed, draft=False):
     if op not in ('send','reply'): abort(404)
     v=js()
     body=v.get('text','')
     idem=request.headers.get('Idempotency-Key','')
+    if draft:
+        fields={'chat','text','draft_ref'} | ({'item_id'} if op=='reply' else set())
+        ref=v.get('draft_ref')
+        if (set(v)!=fields or idem or not isinstance(ref,str) or not re.fullmatch(
+                r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}',ref)):
+            abort(400)
+        idem='walter-draft:'+ref
+    elif idem.startswith('walter-draft:'):
+        abort(403)
     if not isinstance(body,str) or not body.strip() or len(body)>4000 or not re.fullmatch(r'[A-Za-z0-9._:-]{8,128}',idem): abort(400)
     if reviewed and not verify_review_proof(v,op,idem,os.environ.get('WALTER_REVIEW_KEY',''),int(time.time())): abort(403)
     if not reviewed and idem.startswith('walter-reviewed:'): abort(403)
     with LOCK,db() as c:
         a=agent(c)
-        if reviewed and not connector_write_key(c,a): abort(403)
+        if (reviewed or draft) and not connector_write_key(c,a): abort(403)
         chat=v.get('chat')
         if not isinstance(chat,str) or not scope(c,a,op,chat): abort(403)
         mode=get(c,op,'off')
@@ -852,7 +865,7 @@ def enqueue_message(op, reviewed):
             return {'id':old['id'],'state':old['state']}
         if c.execute("SELECT count(*) FROM sends WHERE agent=? AND created>?",(a,int(time.time())-3600)).fetchone()[0]>=12: abort(429)
         ident=uuid.uuid4().hex
-        st='queued' if reviewed or (mode=='auto' and not connector_write_key(c,a)) else 'pending'
+        st='queued' if reviewed or (not draft and mode=='auto' and not connector_write_key(c,a)) else 'pending'
         c.execute('INSERT INTO sends VALUES(?,?,?,?,?,?,?,?,?)',(ident,a,chat,op,body,reply,st,idem,int(time.time())))
         return {'id':ident,'state':st},202
 

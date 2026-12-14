@@ -1149,18 +1149,29 @@ class Browser:
         if editor.count()!=1 or editor.inner_text().strip():
             raise UIError('Composer unavailable or contains a draft')
         if reply_id:
+            row=self.message(reply_id)
             visible_menu=self.page.get_by_role('menu').filter(visible=True)
             if visible_menu.count()!=0:
                 raise UIError('Existing menu prevents a verified reply')
-            self.open_menu(self.message(reply_id))
+            self.open_download_menu(row)
             reply=visible_menu.get_by_text('Reply',exact=True).filter(visible=True)
             reply.wait_for(state='visible',timeout=2500)
-            if visible_menu.count()!=1 or reply.count()!=1:
+            if reply.count()!=1:
                 raise UIError('Could not verify one reply menu action')
+            if visible_menu.count()!=1:
+                # Some WhatsApp builds expose nested semantic menus for a single bubble.
+                action=visible_menu.get_by_role('menuitem',name='Reply',exact=True).filter(visible=True)
+                if action.count()!=1 or self.page.get_by_role('menuitem',name='Reply',exact=True).filter(visible=True).count()!=1:
+                    raise UIError('Could not verify one reply menu action')
+                reply=action
             self.require_chat(name)
-            reply.click()
-            # Do not silently turn a failed quote into an ordinary send.
-            preview=self.page.locator('#main footer').get_by_role('button',name=re.compile(r'^Cancel reply$',re.I)).filter(visible=True)
+            reply.click(timeout=1600)
+            footer=self.page.locator('#main footer')
+            legacy=footer.get_by_role('button',name=re.compile(r'^Cancel reply$',re.I))
+            quote=footer.filter(has=self.page.locator('[data-testid="quoted-message"]').filter(visible=True))
+            modern=quote.get_by_role('button',name='Cancel',exact=True)
+            preview=legacy.or_(modern).filter(visible=True)
+            preview.wait_for(state='visible',timeout=2500)
             if preview.count()!=1:
                 raise UIError('Quoted reply preview is not confirmed')
         editor=self.page.locator('#main footer [contenteditable="true"]')
