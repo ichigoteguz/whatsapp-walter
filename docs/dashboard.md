@@ -12,3 +12,5 @@ The dashboard does not add a new approval route or require dashboard access to u
 Use the navigation links directly (for example, `#outbox` or `#connections/whatsapp`). Authenticated requests remain protected by the existing passkey session. The 25-row default response from `GET /admin/sends` is unchanged; the dashboard uses paginated results with `dashboard=1`.
 
 The browser test (`python test_dashboard.py`, run from the project root with Playwright Chromium installed) uses synthetic drafts; it does not link a device, transcribe a note, or send a message.
+
+The sign-in page uses the original Walter mascot artwork and a serving-tray motif. On phones the passkey button appears above the decorative art; the dashboard and its authentication behavior are unchanged.

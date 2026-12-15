@@ -14,6 +14,7 @@ RUN if [ "$INSTALL_CHROME" = "1" ]; then \
       rm -f /tmp/google-chrome.deb && rm -rf /var/lib/apt/lists/*; \
     fi
 COPY bridge.py browser.py host_browser.py voice_pilot.py admin.html admin.js walter-icon.png API.md test_bridge.py ./
+COPY docs/art/Walter-mascot-character-sheet.png ./walter-signin.png
 USER pwuser
 RUN python -m unittest -v test_bridge
 EXPOSE 8790

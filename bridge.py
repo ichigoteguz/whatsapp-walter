@@ -340,6 +340,10 @@ def walter_icon():
     return send_file(Path(__file__).with_name('walter-icon.png'),mimetype='image/png')
 
 
+@app.get('/brand/walter-signin.png')
+def walter_signin_art():
+    return send_file(Path(__file__).with_name('walter-signin.png'),mimetype='image/png')
+
 @app.get('/admin/status')
 def status():
     admin()
