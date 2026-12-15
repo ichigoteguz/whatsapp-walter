@@ -78,7 +78,7 @@ async function box(e,record,row,open=false){
  const decoded=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData},k,enc.encode(JSON.stringify(record)));
  return toHex(iv)+'.'+toHex(decoded);
 }
-async function owner(req,e){
+export async function owner(req,e){
  const id=(req.headers.get('oai-authenticated-user-id')||'').trim();
  const email=(req.headers.get('oai-authenticated-user-email')||'').trim().toLowerCase();
  if(!id||id.length>200)return null;
@@ -90,7 +90,7 @@ async function owner(req,e){
     : (!emailMatches||(e.WALTER_OWNER_ID&&!idMatches)))return null;
  return digest(id);
 }
-async function worker(req,e){
+export async function worker(req,e){
  const key=req.headers.get('X-Walter-Live')||'';
  if(!hex64.test(key))return false;
  const got=await digest(key),exp=e.WALTER_LIVE_HASH;
