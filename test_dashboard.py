@@ -10,7 +10,7 @@ calls=[]
 class Server(SimpleHTTPRequestHandler):
     def log_message(self,*args): pass
     def do_GET(self):
-        f=root/('admin.html' if self.path=='/' else self.path.removeprefix('/'))
+        f=root/('admin.html' if self.path=='/' else self.path.split('?',1)[0].removeprefix('/'))
         if f in (root/'admin.html',root/'admin.js',root/'walter-icon.png'):
             self.send_response(200); self.send_header('Content-Type', {'html':'text/html','js':'application/javascript','png':'image/png'}[f.suffix[1:]]); self.end_headers(); self.wfile.write(f.read_bytes())
         else: self.send_error(404)
@@ -37,7 +37,10 @@ def route(r):
             data=q.post_data_json; state['guide'][data['chat']]=data['instructions']
         value={'guides':state['guide']}
     elif path=='/admin/agents': value=[]
-    elif path.startswith('/admin/chat-options'): value=dict(chats=['Orchard Workshop'],more=False)
+    elif path.startswith('/admin/chat-options'):
+        if state.get('catalog_failure'): return r.fulfill(status=503,json={})
+        limit=int(path.split('limit=')[1]); names=['Orchard Workshop']+[f'Studio {i}' for i in range(1,17)]
+        value=dict(chats=names[:limit],more=len(names)>limit)
     elif path=='/admin/sends?dashboard=1&offset=0': value=dict(rows=[draft,uncertain],more=True)
     elif path=='/admin/sends?dashboard=1&offset=2': value=dict(rows=[draft|dict(id='historic',state='sent')],more=False)
     elif path.startswith('/admin/sends/test-1/approve'):
@@ -74,6 +77,15 @@ with sync_playwright() as w:
     elm('outboxMore').click();elm('outboxFilter').select_option('history');expect(elm('sends')).to_contain_text('Sent confirmed')
     dest('connections').click();tab.get_by_role('link',name='ChatGPT',exact=True).click()
     expect(elm('connectorForm')).to_be_visible()
+    elm('connectorRecent').locator('summary').click()
+    choices=elm('connectorRecent').get_by_role('group').get_by_role('button')
+    expect(choices).to_have_count(5)
+    elm('connectorRecent').get_by_role('button',name='Load more chats').click()
+    expect(choices).to_have_count(15)
+    elm('connectorRecent').get_by_role('button',name='Add Studio 12',exact=True).click()
+    expect(elm('connectorChats')).to_have_value('Orchard Workshop\nStudio 12')
+    elm('connectorRecent').get_by_role('button',name='Remove Studio 12',exact=True).click()
+    expect(elm('connectorChats')).to_have_value('Orchard Workshop')
     expect(elm('connectorScope')).to_contain_text('Orchard Workshop')
     expect(elm('connectorWrites')).to_contain_text('Reply')
     dest('settings').click();expect(elm('timezoneHint')).to_contain_text('America/New_York')
@@ -90,7 +102,7 @@ with sync_playwright() as w:
     elm('mobileMenu').click();dest('overview').click()
     expect(elm('overviewLink')).to_have_text('Link WhatsApp')
     elm('overviewLink').click();expect(elm('showqr')).to_be_visible()
-    state['locked']=True;tab.reload();expect(elm('loginButton')).to_have_text('Sign in with passkey');expect(elm('app')).to_be_hidden()
+    state['locked']=True;tab.reload();expect(elm('loginButton')).to_have_text('Sign in with passkey');expect(elm('app')).to_be_hidden();expect(elm('status')).to_be_empty()
     assert not errors,errors
     browser.close()
 print('Dashboard browser checks passed: status, links, drafts, connector scope, keys, narrow phone layout, and sign-in.')

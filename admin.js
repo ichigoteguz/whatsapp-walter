@@ -140,6 +140,59 @@ async function loadChatOptions(limit){
 }
 el('moreChats').onclick=()=>loadChatOptions(chatLimit?Math.min(100,chatLimit+10):5);
 el('agentChats').addEventListener('input',renderChatOptions);
+const newCatalog=()=>({names:[],limit:0,more:true,busy:false,error:false});
+let connectorCatalog=newCatalog(), connectorPickers=[];
+const drawConnectorPickers=()=>connectorPickers.forEach(draw=>draw());
+async function loadConnectorChats(){
+  const c=connectorCatalog;
+  if(c.busy||el('app').hidden)return;
+  const limit=c.limit?Math.min(100,c.limit+10):5;
+  c.busy=true;c.error=false;drawConnectorPickers();
+  try{
+    const data=await api('/admin/chat-options?limit='+limit);
+    if(c!==connectorCatalog||el('app').hidden)return;
+    c.names=[...new Set(data.chats)];c.limit=limit;c.more=data.more;
+  }catch{
+    c.error=true;
+  }finally{
+    if(c===connectorCatalog){c.busy=false;drawConnectorPickers()}
+  }
+}
+function mountConnectorPicker(drawer,chats,drawers){
+  const heading=node('p','Recent WhatsApp chats','help');
+  const choices=node('div',undefined,'policy-chat-choices');
+  choices.setAttribute('role','group');choices.setAttribute('aria-label','Recent WhatsApp chats');
+  const info=node('p',undefined,'help');info.setAttribute('role','status');
+  const more=button('Load more chats',loadConnectorChats);
+  drawer.append(heading,choices,more,info);
+  const values=()=>chats.value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+  const draw=()=>{
+    const {names,limit,more:hasMore,busy,error}=connectorCatalog;
+    const selected=new Set(values()), focused=document.activeElement?.dataset.chatChoice;
+    const hadFocus=choices.contains(document.activeElement);
+    choices.replaceChildren(...names.map(name=>{
+      const picked=selected.has(name);
+      const option=button((picked?'Remove ':'Add ')+name,async()=>{
+        chats.value=(picked?values().filter(n=>n!==name):[...values(),name]).join('\n');
+        chats.dispatchEvent(new Event('input',{bubbles:true}));
+      });
+      option.dataset.chatChoice=name;option.setAttribute('aria-pressed',String(picked));
+      return option;
+    }));
+    if(hadFocus)[...choices.children].find(b=>b.dataset.chatChoice===focused)?.focus();
+    more.hidden=!(error||hasMore&&limit<100);more.disabled=busy;
+    more.textContent=error?'Retry chat list':limit?'Load more chats':'Load recent chats';
+    info.textContent=busy?'Loading chats…':error?'Could not load chats. You can still enter an exact name above.':
+      limit&&!names.length?'No recent chats found. You can still enter an exact name above.':
+      hasMore&&limit===100?'Showing up to 100 chats. Enter other names above.':'';
+  };
+  drawers.push(draw);draw();
+  chats.addEventListener('input',draw);
+  drawer.addEventListener('toggle',()=>{
+    if(drawer.open&&!drawer.hidden&&!connectorCatalog.limit&&!connectorCatalog.error)loadConnectorChats();
+  });
+}
+mountConnectorPicker(el('connectorRecent'),el('connectorChats'),connectorPickers);
 async function loadConnector(init=false) {
   const c=await api('/admin/chatgpt-access');
   if(el('app').hidden)return;
@@ -153,11 +206,12 @@ async function loadConnector(init=false) {
     el('connectorAll').checked=c.all_chats;
     el('connectorChats').value=c.chats.join('\n');
     el('connectorChats').disabled=c.all_chats;
+    el('connectorRecent').hidden=c.all_chats;drawConnectorPickers();
     el('connectorStatus').textContent=c.mode==='pilot'?'Fixed pilot chat. The hosted connector and local worker must be migrated before this can be edited here.':
       c.mode==='key_unavailable'?'Restore a dedicated Read messages + Audio key in the local worker.':'';
   }
 }
-el('connectorAll').onchange=()=>{el('connectorChats').disabled=el('connectorAll').checked};
+el('connectorAll').onchange=()=>{el('connectorRecent').hidden=el('connectorChats').disabled=el('connectorAll').checked;if(el('connectorRecent').hidden)el('connectorRecent').open=false};
 el('connectorSave').onclick=action(async()=>{
   const all_chats=el('connectorAll').checked;
   const chats=all_chats?[]:el('connectorChats').value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
@@ -188,6 +242,7 @@ function locked() {
   clearPair(); el('linkStatus').textContent=''; clearIssued(); issueStatus(''); el('agentChats').value=''; el('allChats').checked=false; el('connectorWriteKey').checked=false;
   for(const id of ['connectorScope','connectorWrites','connectorStatus'])el(id).textContent='';
   el('connectorChats').value=''; el('connectorAll').checked=false; el('connectorForm').hidden=true;
+  connectorCatalog=newCatalog();el('connectorRecent').open=false;drawConnectorPickers();
   chatNames=[]; chatLimit=5; renderChatOptions(); el('moreChats').hidden=true; el('chatLoadStatus').textContent='';
   for(const id of dashFields) el(id).textContent='';
   el('app').hidden=true; el('login').hidden=false; el('logout').hidden=true;document.body.classList.remove('signed-in');resetPresentation();
@@ -210,7 +265,7 @@ async function loginMode() {
   el('key').required=!enrolled;
   el('loginButton').textContent=enrolled?'Sign in with passkey':'Create passkey';
   el('loginButton').disabled=!p.same_site;
-  status(!p.same_site?'Use the Walter address where you set up your passkey.':enrolled?'Sign in with your passkey.':'Set up your passkey.');
+  status(!p.same_site?'Use the Walter address where you set up your passkey.':enrolled?'':'Set up your passkey.');
 }
 el('login').onsubmit=e=>{
   e.preventDefault();
