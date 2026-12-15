@@ -31,7 +31,7 @@ def route(r):
     elif path=='/admin/status': value=base
     elif path=='/admin/dashboard':
         if state['stale']: return r.fulfill(status=500,json={})
-        value=dict(checked_at=1791200200,connection=base['state'],since=1791200000,note=note,last_transcribed=1791200125,effective_timezone='America/New_York')
+        value=dict(checked_at=1791200200,connection=base['state'],since=1791200000,note=note,active_note=(dict(state='hosted_transcribing',created=1791200180,transcribing_since=1791200185,source='chatgpt') if state.get('hosted') else None),last_transcribed=1791200125,effective_timezone='America/New_York')
     elif path=='/admin/chatgpt-access': value=dict(send='off',reply='approve',reply_chats=['Orchard Workshop'],chats=['Orchard Workshop'],all_chats=False,mode='scoped')
     elif path.endswith('/policy'):
         if method=='PUT': state['policy_write']=q.post_data_json
@@ -62,6 +62,14 @@ with sync_playwright() as w:
     def dest(name):return tab.locator(f'.workspace-nav [data-view="{name}"]')
     tab.goto(URL)
     expect(elm('dashConnectionBadge')).to_have_text('Linked')
+    expect(elm('dashWork')).to_contain_text('Idle')
+    expect(elm('dashOutcome')).to_have_text('Transcript completed (local API)')
+    state['hosted']=True
+    elm('overviewRefresh').click()
+    expect(elm('dashWork')).to_have_text('Parakeet is transcribing')
+    state['hosted']=False
+    elm('overviewRefresh').click()
+    expect(elm('dashWork')).to_contain_text('Idle')
     expect(elm('attentionTitle')).to_contain_text('1')
     assert not any('chat-options' in p for m,p in calls),calls
     state['stale']=True;elm('overviewRefresh').click();expect(elm('dashUpdated')).to_contain_text('stale');state['stale']=False

@@ -44,6 +44,22 @@ class TestVoiceNotes(unittest.TestCase):
             asr.assert_not_called()
             register.assert_not_called()
 
+    def test_transcription_updates_only_coarse_dashboard_state(self):
+        cases=(
+            ({'transcript':'Fictional content'},'ready'),
+            ({'notes':[{'state':'transcribed'},{'state':'download_failed'}]},'partial'),
+            ({'notes':[{'state':'download_failed'}]},'download_failed'),
+            ({'failure':'transcription_failed'},'transcript_failed'),
+        )
+        for result,expected in cases:
+            with self.subTest(expected=expected), patch.object(notes,'_go',return_value=result), patch.object(notes,'record_hosted_transcription') as record:
+                self.assertEqual(notes.go(None),result)
+                self.assertEqual([c.args for c in record.call_args_list],[('hosted_download',),(expected,)])
+        with patch.object(notes,'_go',return_value={}), patch.object(notes,'record_hosted_transcription') as record:
+            notes.go(None,metadata=True)
+            notes.go(None,text_count=1)
+            record.assert_not_called()
+
     def test_batch_fitting_never_truncates_transcript_or_hides_omitted_context(self):
         words='�'*20000
         value={'notes':[{'position':i,'state':'transcribed','transcript':words} for i in (1,2,3)],

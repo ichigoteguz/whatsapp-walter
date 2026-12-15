@@ -192,6 +192,24 @@ class DashboardPrivacy(Policy):
         for secret in ('private-name','private-body','private-source','private-transcript','dash-test'):
             self.assertNotIn(secret,r.get_data(as_text=True))
 
+    def test_hosted_transcription_metadata_and_interrupted_lease(self):
+        mock_start=int(time.time())-300
+        with patch.object(b.time,'time',return_value=mock_start):
+            b.record_hosted_transcription('hosted_download')
+        status=self.http.get('/admin/dashboard',base_url=self.local).json
+        self.assertIsNone(status['active_note'])
+        self.assertEqual(status['note']['state'],'hosted_interrupted')
+        b.record_hosted_transcription('hosted_download')
+        b.record_hosted_transcription('hosted_transcribing')
+        status=self.http.get('/admin/dashboard',base_url=self.local).json
+        self.assertEqual(status['active_note']['source'],'chatgpt')
+        self.assertIsNotNone(status['active_note']['transcribing_since'])
+        b.record_hosted_transcription('partial')
+        status=self.http.get('/admin/dashboard',base_url=self.local).json
+        self.assertIsNone(status['active_note'])
+        self.assertEqual(status['note']['state'],'partial')
+        self.assertIsInstance(status['last_transcribed'],int)
+
     def test_connector_access_passkey_bound_scope_only(self):
         path='/admin/chatgpt-access'
         self.assertEqual(b.app.test_client().get(path,base_url=self.local).status_code,401)

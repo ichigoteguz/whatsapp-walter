@@ -5,7 +5,7 @@ Walter works on demand. These are screenshots of its actual interface using fict
 | View | What it does |
 | --- | --- |
 | [Passkey sign-in](screenshots/sign-in.png) | Sign in on the same trusted dashboard address where you created the passkey. |
-| [Overview](screenshots/overview.png) | Check the linked session, latest transcription, and approvals needing attention. A status check does not open a chat. |
+| [Overview](screenshots/overview.png) | Check the linked session, active work and last outcome for local API and ChatGPT transcriptions, and approvals needing attention. A status check does not open a chat. |
 | [Outbox](screenshots/outbox.png) | Review the exact recipient, message, and quote target. Approval queues a draft; only **Sent confirmed** confirms delivery. Check WhatsApp before retrying an uncertain delivery. |
 | [Connections: ChatGPT](screenshots/chatgpt-connection.png) | Manage the linked connector and its per-operation permissions. Use **Selected chats → Choose chats** to pick from five suggestions, load more, or type an exact name. |
 | [Connections: Open WebUI](screenshots/open-webui-connection.png) | Create or manage the Open WebUI connector independently. Use the same chat picker and scoped rules. |

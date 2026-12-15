@@ -832,26 +832,63 @@ def native_review_draft(ident):
 
 
 ASR_ACTIVE = None
+HOSTED_ASR_STATUS = 'hosted_transcription_status_v1'
+HOSTED_ASR_LEASE = 255  # Longer than the hosted worker's bounded subprocess.
+ACTIVE_TRANSCRIPTION_STATES = ('audio_pending','transcript_pending','hosted_download','hosted_transcribing')
+
+def record_hosted_transcription(phase):
+    """Store a dashboard-only status, never message identities or content."""
+    if phase not in ('hosted_download','hosted_transcribing','ready','partial','download_failed','transcript_failed'):
+        return
+    now=int(time.time())
+    try:
+        with LOCK, db() as c:
+            previous=get(c,HOSTED_ASR_STATUS,{})
+            status={
+                'state':phase,
+                'created':now if phase=='hosted_download' else previous.get('created',now),
+                'updated':now,
+                'last_completed':now if phase in ('ready','partial') else previous.get('last_completed'),
+            }
+            put(c,HOSTED_ASR_STATUS,status)
+    except (sqlite3.Error, ValueError, TypeError):
+        # Reporting status must never break transcription.
+        pass
 
 @app.get('/admin/dashboard')
 def dashboard():
     admin()
     now=int(time.time())
     with db() as c:
-        r=c.execute("""SELECT i.id,i.created,i.state,i.tries,i.next,
+        select="""SELECT i.id,i.created,i.state,i.tries,i.next,
             (SELECT MAX(e.created) FROM events e WHERE e.item=i.id AND e.kind='item.audio') AS audio_at
-            FROM items i WHERE i.kind='voice' AND i.state!='available' ORDER BY i.created DESC,i.rowid DESC LIMIT 1""").fetchone()
+            FROM items i WHERE i.kind='voice' """
+        r=c.execute(select+"AND i.state!='available' ORDER BY i.created DESC,i.rowid DESC LIMIT 1").fetchone()
+        running=ASR_ACTIVE
+        active=c.execute(select+"AND i.state IN ('audio_pending','transcript_pending') ORDER BY (i.id=?) DESC,i.created,i.rowid LIMIT 1",
+                         (running[0] if running else '',)).fetchone()
         last=c.execute("""SELECT MAX(e.created) FROM events e
                           JOIN items i ON i.id=e.item WHERE i.kind='voice' AND e.kind='item.transcript'""").fetchone()[0]
-        running=ASR_ACTIVE
-        note=None
-        if r:
-            now_running=running[1] if running and running[0]==r['id'] else None
-            note={k:r[k] for k in ('created','state','tries','audio_at')}
-            note['retry_at']=r['next'] if r['next']>now and r['state'] in ('audio_pending','transcript_pending') else None
-            note['transcribing_since']=now_running
+        def local_note(row):
+            if row is None: return None
+            note={k:row[k] for k in ('created','state','tries','audio_at')}
+            note.update(source='local',retry_at=row['next'] if row['next']>now and row['state'] in ACTIVE_TRANSCRIPTION_STATES else None,
+                        transcribing_since=running[1] if running and running[0]==row['id'] else None)
+            return note
+        hosted=get(c,HOSTED_ASR_STATUS,{})
+        remote=None
+        if hosted:
+            phase=hosted['state']
+            if phase in ACTIVE_TRANSCRIPTION_STATES and now-hosted['created']>HOSTED_ASR_LEASE:
+                phase='hosted_interrupted'
+            remote={'created':hosted['created'],'state':phase,'tries':0,'source':'chatgpt',
+                    'audio_at':None,'retry_at':None,'transcribing_since':hosted['updated'] if phase=='hosted_transcribing' else None}
+            last=max(last or 0,hosted.get('last_completed') or 0) or None
+        recent=max(filter(None,(local_note(r),remote)),key=lambda n:n['created'],default=None)
+        work=max(filter(None,(local_note(active),remote if remote and remote['state'] in ACTIVE_TRANSCRIPTION_STATES else None)),
+                 key=lambda n:n['created'],default=None)
         return {'checked_at':now,'connection':STATE['state'],'since':STATE['changed_at'],
-                'note':note,'last_transcribed':last,
+                'note':recent,'active_note':work,'last_transcribed':last,
                 'mode':'on_demand','pilot_waiting':False,'pilot_anchor_missing':False,**message_timezone(c)}
 
 @app.post('/admin/settings')

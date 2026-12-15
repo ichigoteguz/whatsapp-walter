@@ -54,7 +54,7 @@ async function refresh(load=false) {
     el('audioHours').value=s.audio_hours; el('itemDays').value=s.item_days;settingSnapshot=settingsValue();
   }
 }
-const dashFields=['dashConnection','dashDetected','dashTranscribed','dashWork','dashElapsed','dashRetry','dashUpdated'];
+const dashFields=['dashConnection','dashDetected','dashTranscribed','dashWork','dashOutcome','dashElapsed','dashRetry','dashUpdated'];
 const when=(t,zone)=>t?new Date(t*1000).toLocaleString(undefined,{timeZone:zone,timeZoneName:'short'}):'None yet';
 try {
   el('timezoneChoices').replaceChildren(...Intl.supportedValuesOf('timeZone').map(zone=>Object.assign(document.createElement('option'),{value:zone})));
@@ -69,12 +69,14 @@ async function refreshDashboard(){
   if (el('app').hidden || dashboardBusy || activeView!=='overview') return;
   dashboardBusy=true;
   try {
-    const d=await api('/admin/dashboard'), n=d.note;
+    const d=await api('/admin/dashboard'), n=d.note, work=d.active_note;
     if (el('app').hidden) return;
     const show=setText;effectiveZone=d.effective_timezone;
     const labels={audio_pending:'Waiting for audio download',audio_failed:'Audio download failed',
       transcript_pending:'Waiting for Parakeet',transcript_failed:'Transcription failed',
-      audio_expired:'Audio expired before transcription',ready:'Transcript ready'};
+      audio_expired:'Audio expired before transcription',ready:'Transcript completed',partial:'Some transcripts completed',
+      hosted_download:'Fetching voice notes',hosted_transcribing:'Parakeet is transcribing',download_failed:'Audio download failed',
+      hosted_interrupted:'Transcription was interrupted'};
     const waiting='Idle, waiting for an agent request';
     const linkLabel=d.connection==='linked'?'Linked':['unlinked','needs_link','link_required','pairing'].includes(d.connection)?'Link required':d.connection.replaceAll('_',' ');
     el('dashConnectionBadge').className='badge '+(d.connection==='linked'?'green':d.connection==='starting'?'neutral':'warn');
@@ -83,17 +85,19 @@ async function refreshDashboard(){
     show('overviewLink',linkLabel==='Link required'?'Link WhatsApp':'Manage connection');
     show('dashDetected',when(n?.created,d.effective_timezone));
     show('dashTranscribed',when(d.last_transcribed,d.effective_timezone));
-    show('dashWork',n?.transcribing_since?'Parakeet is transcribing':(n?(labels[n.state]||n.state.replaceAll('_',' ')):waiting));
-    const workStart=n?.state==='audio_pending'?n.created:n?.state==='transcript_pending'?(n.transcribing_since||n.audio_at||n.created):null;
+    show('dashWork',work?(work.transcribing_since?'Parakeet is transcribing':labels[work.state]):waiting);
+    const outcome=n&& !['audio_pending','transcript_pending','hosted_download','hosted_transcribing'].includes(n.state)?(labels[n.state]||'Unknown'):null;
+    show('dashOutcome',outcome?outcome+' ('+(n.source==='chatgpt'?'ChatGPT':'local API')+')':'None yet');
+    const workStart=work?(work.transcribing_since||work.audio_at||work.created):null;
     show('dashElapsed',workStart?elapsed(workStart,d.checked_at):'Not running');
-    const failed=['audio_failed','transcript_failed','audio_expired'].includes(n?.state);
-    el('dashWork').className='badge '+(failed?'warn':workStart?'neutral':n?.state==='ready'?'green':'neutral');
+    const failed=!work&&['audio_failed','transcript_failed','audio_expired','download_failed','hosted_interrupted','partial'].includes(n?.state);
+    el('dashWork').className='badge '+(failed?'warn':'neutral');
     el('noteRecovery').hidden=!failed;
-    show('noteRecovery',n?.state==='transcript_failed'?'Check the Parakeet service before requesting the transcript again.':'Request the note again if you still need it.');
+    show('noteRecovery',n?.source==='chatgpt'?'Check the result in the ChatGPT conversation before retrying.':n?.state==='transcript_failed'?'Check the Parakeet service before requesting the transcript again.':'Request the note again if you still need it.');
     show('serviceActivity',workStart?'Transcription request in progress':d.connection==='linked'?'Idle · ready for requests':'On demand');
     show('serviceHint',d.connection==='linked'?'Walter waits for agent requests.':'Status checks do not open your chats.');
-    show('dashRetry',n?.retry_at?n.tries+' failed attempts; next try in '+elapsed(d.checked_at,n.retry_at):
-         n?.tries?n.tries+' failed attempt'+(n.tries===1?'':'s'):'No retries');
+    show('dashRetry',work?.retry_at?work.tries+' failed attempts; next try in '+elapsed(d.checked_at,work.retry_at):
+         work?.tries?work.tries+' failed attempt'+(work.tries===1?'':'s'):'No retries');
     show('dashUpdated','Last checked '+when(d.checked_at,d.effective_timezone));
     el('dashUpdated').dataset.last=when(d.checked_at,d.effective_timezone);
   } catch(e) {

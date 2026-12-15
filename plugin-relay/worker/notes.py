@@ -2,7 +2,7 @@ import base64, hashlib, io, json, os, re, ssl, sys, tempfile, unicodedata, time
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from urllib.parse import urlparse
-from bridge import ASR, ASR_API, P, db, get, store_voice_reply_ref
+from bridge import ASR, ASR_API, P, db, get, record_hosted_transcription, store_voice_reply_ref
 from host_browser import HostBrowser
 from gradio_client import Client, handle_file
 
@@ -39,7 +39,7 @@ def fit_batch(value):
             break
     return value
 
-def go(anchor, single=False, metadata=False, count=None, text_count=None):
+def _go(anchor, single=False, metadata=False, count=None, text_count=None):
     failure='configuration'
     opened=False
     try:
@@ -102,6 +102,7 @@ def go(anchor, single=False, metadata=False, count=None, text_count=None):
                    for i,slot in enumerate(slots)]
             jobs=[]
             if any(slot['path'] is not None for slot in slots):
+                record_hosted_transcription('hosted_transcribing')
                 try:
                     client=Client(url,verbose=False,ssl_verify=context,
                                   httpx_kwargs={'timeout':35.0},analytics_enabled=False)
@@ -155,6 +156,23 @@ def go(anchor, single=False, metadata=False, count=None, text_count=None):
         if state in header_states:
             stage,reason,possible='chat_not_verified','header_'+state,True
         return {'failure':stage,'failure_reason':reason,'opened':possible and opened}
+
+def go(anchor, single=False, metadata=False, count=None, text_count=None):
+    if metadata or text_count is not None:
+        return _go(anchor,single,metadata,count,text_count)
+    record_hosted_transcription('hosted_download')
+    result={'failure':'configuration'}
+    try:
+        result=_go(anchor,single,metadata,count,text_count)
+        return result
+    finally:
+        notes=result.get('notes',[])
+        complete=sum(n.get('state')=='transcribed' for n in notes)
+        outcome=('ready' if result.get('transcript') or complete and complete==len(notes)
+                 else 'partial' if complete else 'download_failed'
+                 if result.get('failure')=='download_unavailable' or notes and all(n.get('state')=='download_failed' for n in notes)
+                 else 'transcript_failed')
+        record_hosted_transcription(outcome)
 
 if __name__=='__main__':
     with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
