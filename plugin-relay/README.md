@@ -62,3 +62,14 @@ On a fresh install, start with the scoped read-only setup in **Deploy**. The bun
 4. In **Connections → ChatGPT**, review Read, Audio, Send and Reply and check the approval behavior. Newly available operations still require an explicit grant. **Settings → Approve each** always takes precedence over the connector checkbox.
 
 An immediate-send tool is only for an explicit instruction to send the exact final message when the synchronized grant permits it. Keep it disabled if the owner expects per-message review. Photos and video require a separate compatible relay capability; don't treat a worker module or dashboard toggle as proof that the hosted deployment supports them.
+
+### Transcription audit trail
+
+The hosted relay retains a separate, private D1 table, `walter_transcription_audit`. It records UTC Unix seconds, generated correlation IDs and fixed lifecycle labels only; it does not copy account identifiers, IPs, chat names, message IDs, payloads, transcripts, media, or credentials. It is not an MCP tool. Owners can inspect the table in their private database console.
+
+- `received` means an authenticated transcription tool call entered the relay, even if the worker was offline or validation rejected it. A receipt without an acceptance did not create a new job; an identical active job may have been reused.
+- `accepted`, `claimed`, and `completed` mean the relay queued the job, granted a claim to its worker, and stored a successful result respectively. Claim does not independently prove WhatsApp opened.
+- `failed`, `claim_timeout`, and `expired` distinguish terminal worker failure, a stale unclaimed job and queue expiry. `result_served` means the relay consumed the one-time result; it does not prove ChatGPT displayed it.
+- The newest 10,000 events are retained at most. Rows older than 30 days are pruned whenever a new audit event is written. An idle installation does not run background cleanup. Do not treat a missing row as proof of rejection: upstream blocks never reach Walter, older history may have expired, and requests before deployment were not recorded.
+
+For an incident, search the exact UTC window from the user request to the error. Use the matching correlation ID to follow later phases and share only needed timestamps and labels. Do not rerun a blocked request to obtain evidence.
