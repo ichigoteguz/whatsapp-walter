@@ -89,6 +89,11 @@ export async function liveCall(req,e,name,args) {
  const email=(req.headers.get('oai-authenticated-user-email')||'').trim().toLowerCase();
  if(!identity||identity.length>200||(isDaily(e)&&email!==ownerEmail(e)))return {isError:true,...contents({error:'Signed-in owner access is required.'})};
  const owner=await hash(identity),d=e.WALTER_QUEUE;
+ const transcription = name==='request_walter_voice_note'||name==='request_walter_voice_pair'||(extended(e)&&name==='request_walter_voice_batch');
+ const receiptId=transcription?crypto.randomUUID():null;
+ if(receiptId){
+   await d.prepare("INSERT INTO walter_transcription_audit(at_utc_s,job_id,phase) VALUES (?,?,'received')").bind(now(),receiptId).run();
+ }
  if(name==='get_walter_connection')return contents({state:isDaily(e)?await presence(d,e):'pilot_only',read_receipt_possible:false});
  await prune(d,e);
  const lookup=name==='request_walter_reply_target', batch=name==='request_walter_voice_batch', texts=name==='request_walter_text_messages';
@@ -108,7 +113,7 @@ export async function liveCall(req,e,name,args) {
    const after=args?.after_message_id;
    if(pair&&after!==undefined&&(typeof after!=='string'||!messageId.test(after)))return {isError:true,...contents({error:'Use a verified message ID or omit it for the latest two.'})};
    const anchor=texts?'latest-text:'+messageCount:lookup?latestTarget:batch?'latest-batch:'+args.note_count:pair?(after??latestPair):null;
-   const t=now(),id=crypto.randomUUID(),generation=workerGeneration(e);
+   const t=now(),id=receiptId??crypto.randomUUID(),generation=workerGeneration(e);
    if(generation){
      const state=await presence(d,e,t);
      if(state!=='online')return {isError:true,...contents({state:state==='link_required'?'link_required':'worker_offline',error:state==='link_required'?'Link Walter in its private dashboard first.':'The local Walter worker is offline. Nothing was queued.',read_receipt_possible:false})};

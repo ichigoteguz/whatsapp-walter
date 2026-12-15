@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {DatabaseSync} from 'node:sqlite';
+import {createHash} from 'node:crypto';
+import {readFileSync,readdirSync} from 'node:fs';
+import {liveCall,liveRoute} from './live.js';
+
+test('records only authenticated transcription lifecycle, without content, after queue expiry',async()=>{
+ const db=new DatabaseSync(':memory:');
+ const migrations=new URL('../../drizzle/',import.meta.url);
+ for(const f of readdirSync(migrations).filter(x=>x.endsWith('.sql')).sort())db.exec(readFileSync(new URL(f,migrations),'utf8'));
+ const wrap={prepare(sql){const stmt=db.prepare(sql);return {bind(...params){return {async first(){return stmt.get(...params)},async run(){return stmt.run(...params)}}}}}};
+ const key='9'.repeat(64);
+ const e={WALTER_DAILY:'1',WALTER_AGENT_SCOPE:'1',WALTER_VOICE_WORKFLOWS:'1',WALTER_OWNER_EMAIL:'owner@example.test',WALTER_LIVE_HASH:createHash('sha256').update(key).digest('hex'),PILOT_SEAL:'b'.repeat(64),WALTER_QUEUE:wrap};
+ const owner=new Request('https://relay.example.test/mcp',{headers:{'oai-authenticated-user-id':'fixture-owner','oai-authenticated-user-email':'owner@example.test'}});
+ const call=(name,args)=>liveCall(owner,e,name,args);
+ const route=(action,body={})=>liveRoute(new Request('https://relay.example.test/relay/live/'+action,{method:'POST',headers:{'X-Walter-Live':key},body:JSON.stringify(body)}),e);
+ const events=()=>db.prepare('SELECT job_id,phase,at_utc_s FROM walter_transcription_audit ORDER BY seq').all();
+ await liveCall(new Request(owner.url),e,'request_walter_voice_note',{});
+ assert.equal(events().length,0);
+ await call('request_walter_voice_note',{chat:'Synthetic Chat',allow_read_receipt:true});
+ assert.deepEqual(events().map(v=>v.phase),['received']);
+ assert.equal((await route('presence',{state:'online'})).status,200);
+ await call('request_walter_voice_note',{chat:'Synthetic Chat',allow_read_receipt:true});
+ const job=await (await route('claim')).json();
+ assert.ok(job.job_id);
+ assert.equal((await route('complete',{job_id:job.job_id,claim:job.claim,target:job.target,chat:'Synthetic Chat',verified:true,message_id:'walter-msg:'+'a'.repeat(64),transcript:'Synthetic Voice Content'})).status,200);
+ await call('get_walter_live_note',{job_id:job.job_id});
+ db.prepare('DELETE FROM walter_live_note_jobs').run();
+ assert.deepEqual(events().map(v=>v.phase),['received','received','accepted','claimed','completed','result_served']);
+ assert.ok(events().slice(1).every(x=>x.job_id===job.job_id&&Number.isInteger(x.at_utc_s)));
+ assert.doesNotMatch(JSON.stringify(events()),/Synthetic|fixture-owner/);
+ const old='00000000-0000-0000-0000-000000000007';
+ db.prepare("INSERT INTO walter_transcription_audit(at_utc_s,job_id,phase) VALUES (unixepoch()-2592001,?,'received')").run(old);
+ await call('request_walter_voice_note',{chat:'Synthetic Chat',allow_read_receipt:false});
+ assert.ok(events().every(x=>x.job_id!==old));
+});
