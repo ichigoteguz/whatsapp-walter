@@ -3,46 +3,84 @@
 <title>WhatsApp Walter</title>
 <link rel="icon" href="/brand/walter-icon.png" type="image/png">
 <style>
-:root{color-scheme:dark;--ink:#e8f2ee;--muted:#b1c8bf;--forest:#a4e2c6;--paper:#101916;--panel:#192722;--control:#101e19;--line:#3b554a;--edge:#6a8b7d;--gold:#efc985}
+
+:root{color-scheme:dark;--bg:#111618;--nav:#161d20;--panel:#1a2225;--field:#131a1d;--edge:#697f7e;--line:#354448;--ink:#eff4f2;--muted:#a5b7b4;--forest:#92e4be;--green:#1b382f;--gold:#ffd68d;--amber:#44351f}
 *{box-sizing:border-box}[hidden]{display:none!important}
-body{font:16px/1.55 system-ui,sans-serif;max-width:58rem;margin:auto;padding:clamp(1rem,4vw,2rem);color:var(--ink);background:var(--paper)}
-.masthead{display:flex;align-items:center;gap:clamp(.7rem,3vw,1.5rem);padding:clamp(.85rem,4vw,2rem);color:var(--ink);background:#203e33;border:1px solid #486d5e;border-radius:1.15rem;box-shadow:0 .5rem 1.6rem #0005}
-.mascot{width:clamp(3.1rem,13vw,6rem);height:auto;aspect-ratio:1;border-radius:22%;border:1px solid var(--gold)}
-.eyebrow{color:var(--gold);text-transform:uppercase;letter-spacing:.14em;font-size:.73rem;font-weight:700;margin:0}
-h1,h2{font-family:Georgia,serif;line-height:1.12}h1{font-size:clamp(1.6rem,5vw,3.1rem);margin:.18rem 0 .33rem}h2{font-size:1.35rem;margin:0 0 .7rem}
-.tagline{color:#cce0d7;margin:0;font-size:.94rem}
-section{background:var(--panel);border:1px solid var(--line);border-radius:.85rem;padding:clamp(.9rem,3vw,1.45rem);margin:1rem 0;box-shadow:0 .22rem .7rem #0004}
-label{display:block;margin:.65rem 0}fieldset{border:1px solid var(--line);border-radius:.6rem;margin:1rem 0;padding:.75rem}
-input,button,select,textarea{font:inherit;padding:.45rem .65rem;max-width:100%;border:1px solid var(--edge);border-radius:.4rem}
-input:not([type=checkbox]),textarea,select{width:100%;color:var(--ink);background:var(--control)}
-input[type=checkbox]{accent-color:var(--forest)}button{margin:0 .3rem .3rem 0;background:#29433a;color:var(--ink);cursor:pointer;min-height:2.5rem}
-button:hover:not(:disabled){background:#36584b}button:disabled{opacity:.65;cursor:wait}
-button.primary{background:var(--forest);border-color:var(--forest);color:#10291e}button.primary:hover:not(:disabled){background:#c1efd8}
-:focus-visible{outline:3px solid var(--gold);outline-offset:2px}a{color:var(--forest);text-underline-offset:.2em}
-output,code{overflow-wrap:anywhere}.row{border-top:1px solid var(--line);margin-top:.5rem;padding-top:.5rem;white-space:pre-wrap}
-.login-view{margin:.65rem 0 0}.login-view img{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:.5rem;background:white}.login-view figcaption{margin-top:.4rem;color:var(--muted);font-size:.9rem}
-.dashboard{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:.45rem .75rem;margin:.5rem 0}.dashboard dt{font-weight:600}.dashboard dd{margin:0;overflow-wrap:anywhere}#dashUpdated,#linkStatus{font-size:.9rem;color:var(--muted);margin-bottom:0}
+body{margin:0;font:15px/1.55 system-ui,sans-serif;color:var(--ink);background:var(--bg)}
+a{color:var(--forest);text-underline-offset:.22em}a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
+.skip{position:absolute;z-index:12;inset:0 auto auto 1rem;transform:translateY(-120%);background:var(--nav);padding:.6rem}.skip:focus{transform:none}
+.shell-head{display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding:1rem 1.25rem;background:var(--nav);border-bottom:1px solid var(--line)}
+.masthead{display:flex;align-items:center;gap:.8rem}.mascot{width:44px;height:44px;border-radius:10px;background:var(--green)}
+.brand-title{font-size:1.06rem;font-weight:750;margin:0}.eyebrow{font-size:.69rem;letter-spacing:.08em;color:var(--muted);margin:0;text-transform:uppercase}
+.auth{max-width:34rem;margin:1rem auto;padding:0 1rem}.auth output:empty{display:none}
+body.signed-in .auth{max-width:none;margin:0;padding:0}
+body.signed-in #status:not(:empty){display:block;border-top:1px solid var(--line);padding:.45rem 1.25rem;background:var(--bg);color:var(--muted)}
+.layout{display:grid;grid-template-columns:14rem minmax(0,1fr);min-height:calc(100vh - 80px)}
+.workspace-nav{padding:1.25rem .8rem;background:var(--nav);border-right:1px solid var(--line)}
+.workspace-nav a,.subnav a{display:flex;align-items:center;gap:.65rem;min-height:44px;text-decoration:none;padding:.54rem .75rem;border-radius:.55rem;color:var(--ink);overflow-wrap:anywhere}
+.workspace-nav a[aria-current=page],.subnav a[aria-current=page]{background:var(--green);color:var(--forest);font-weight:700}
+.workspace-nav a:hover,.subnav a:hover{background:#223337}.nav-title{padding:.4rem .75rem;margin:0}
+.nav-icon{width:20px;height:20px;flex:0 0 20px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}.count{margin-left:auto}
+.workspace{min-width:0;max-width:94rem;width:100%;padding:clamp(1rem,3vw,2rem)}
+.view{min-width:0}.view:focus{outline:none}.view-title{font-size:clamp(1.65rem,4.6vw,2.2rem);line-height:1.15;margin:0 0 .35rem;overflow-wrap:anywhere}
+.view-intro,.muted,figcaption{color:var(--muted)}.view-intro{margin:0 0 1.25rem}
+.view-header,.between,.actions,.subnav,.filters{display:flex;align-items:center;flex-wrap:wrap;gap:.65rem}.between,.view-header{justify-content:space-between}.view-header .view-intro{margin:0}.view-header{margin-bottom:1.25rem}
+section,fieldset.panel{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:.75rem;padding:clamp(.85rem,2vw,1.25rem);margin:0 0 1rem}
+h2{font-size:1.13rem;line-height:1.3;margin:0 0 .65rem}h3{font-size:1rem;margin:0 0 .45rem}p{overflow-wrap:anywhere}p:first-child{margin-top:0}p:last-child{margin-bottom:0}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem}.grid>section{margin-bottom:1rem}
+label{display:block;margin:.65rem 0}fieldset{min-width:0;border:1px solid var(--line);border-radius:.55rem;padding:.75rem;margin:1rem 0}legend{font-weight:700}
+input,button,select,textarea,summary{font:inherit}input,button,select,textarea{padding:.5rem .65rem;max-width:100%;border:1px solid var(--edge);border-radius:.45rem}
+input:not([type=checkbox]),textarea,select{width:100%;color:var(--ink);background:var(--field);min-height:44px}textarea{resize:vertical}
+input[type=checkbox]{accent-color:var(--forest);width:1rem;height:1rem;vertical-align:middle;margin:0 .35rem 0 0}
+button,.button{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:.5rem .85rem;border:1px solid var(--edge);border-radius:.45rem;background:var(--nav);color:var(--ink);font-weight:650;cursor:pointer;text-decoration:none;line-height:1.28;text-align:center}
+button:hover:not(:disabled),.button:hover{background:#293d40}button:disabled{opacity:.65;cursor:default}
+button.primary,.button.primary{background:var(--forest);color:var(--bg);border-color:var(--forest)}button.primary:hover:not(:disabled),.button.primary:hover{background:#b8f3d6}
+.badge{display:inline-block;width:fit-content;padding:.16rem .58rem;border-radius:1em;background:var(--green);color:var(--forest);font-size:.81rem;font-weight:700}.badge.warn{background:var(--amber);color:var(--gold)}.badge.neutral{background:var(--field);color:var(--muted)}
+.attention{background:var(--amber);border-color:#8a7046}.attention h2{color:var(--gold)}.attention p{margin:.15rem 0}
+.dashboard{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:.45rem .75rem;margin:.5rem 0 1rem}.dashboard dt{color:var(--muted)}.dashboard dd{margin:0;overflow-wrap:anywhere}
+.summary-row{display:grid;grid-template-columns:minmax(6rem,.65fr) minmax(0,2fr) auto;gap:.8rem;align-items:center;border-top:1px solid var(--line);padding:.55rem 0}.summary-row p{margin:0;color:var(--muted)}
+.subnav{margin:0 0 1rem}.subnav a{border:1px solid var(--line)}.policy-row{display:grid;grid-template-columns:minmax(9rem,1fr) minmax(8rem,.94fr) minmax(9rem,1.2fr);gap:.55rem 1rem;align-items:center;padding:.65rem 0;border-top:1px solid var(--line)}
+.policy-row .effective{color:var(--muted);overflow-wrap:anywhere}.policy-editor{grid-column:2/-1}.policy-editor summary,details.advanced>summary{color:var(--forest);cursor:pointer;padding:.55rem 0;min-height:44px}.policy-editor textarea{display:block}
+.inline-status{color:var(--muted)}.inline-status:empty{display:none}.policy-bottom{border-top:1px solid var(--line);padding-top:.8rem;margin-top:1rem}
+.guide-grid{display:grid;grid-template-columns:minmax(12rem,.65fr) minmax(0,2fr);gap:1rem}.guide-grid section{min-width:0}
+.key-form{margin-top:.7rem}.one-time{padding:.75rem;border:1px solid #8a7046;background:var(--amber);border-radius:.55rem;margin-bottom:1rem}
+.row,.out-row{border-top:1px solid var(--line);padding:.7rem 0;overflow-wrap:anywhere}.row button{margin:.25rem 0 .25rem .55rem}
+.out-row .muted{margin:.15rem 0}.out-title{margin:0;overflow-wrap:anywhere}.out-row button{margin:.4rem 0 0}
+.filters>*{width:auto;max-width:100%;margin:.15rem 0}.filters label{font-weight:650}.filters select{width:auto}
+#sends{margin-top:1rem}.out-review pre{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere;margin:0;padding:.8rem;background:var(--field);border:1px solid var(--line);border-radius:.55rem}
+dialog{max-width:min(38rem,calc(100% - 1.5rem));width:100%;max-height:min(88vh,52rem);overflow:auto;background:var(--panel);color:var(--ink);border:1px solid var(--edge);border-radius:.8rem;padding:clamp(.9rem,3vw,1.4rem)}dialog::backdrop{background:#070d12c9}
+dialog dl>dd{margin:0 0 .75rem;overflow-wrap:anywhere}dialog dl>dt{color:var(--muted);font-size:.82rem;font-weight:700}
+.login-view{margin:.65rem 0 0}.login-view img{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:.5rem;background:white}.login-view figcaption{margin-top:.4rem}
+#mobileMenu{display:none}output,code{overflow-wrap:anywhere}.help{color:var(--muted);font-size:.9rem}
+@media(max-width:780px){.layout{grid-template-columns:11rem minmax(0,1fr)}.grid,.guide-grid{grid-template-columns:1fr}.policy-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.policy-editor,.policy-row .effective{grid-column:1/-1}.summary-row{grid-template-columns:minmax(0,1fr);gap:.15rem}}
+@media(max-width:600px){.shell-head{padding:.75rem}.shell-head .eyebrow{font-size:.57rem}.mascot{width:37px;height:37px}.layout{display:block}body.signed-in #mobileMenu{display:inline-flex}.workspace-nav{display:none;border-right:0;border-bottom:1px solid var(--line);padding:.5rem .75rem}.workspace-nav.menu-open{display:block}.workspace-nav .nav-title{display:none}.workspace-nav a{min-height:44px}.workspace{padding:1rem}.view-header{align-items:flex-start}.policy-row{grid-template-columns:minmax(0,1fr)}.policy-row .effective,.policy-editor{grid-column:1/-1}.actions>*{min-height:44px}.settings-grid{display:block}.filters{align-items:flex-start}.filters label{flex:1 1 100%}.filters select{width:100%}.modal-actions>button{flex:1 1 10rem}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation:none!important}}
+/* Walter's middle character-sheet pose. The tray and hand stay part of the original art. */
+body:not(.signed-in) .auth{max-width:58rem;margin:clamp(.85rem,3.5vw,2.8rem) auto}
+.signin-scene{position:relative;isolation:isolate;display:grid;grid-template-columns:minmax(0,1fr);border:1px solid var(--line);border-radius:1.15rem;overflow:hidden;background:var(--panel)}
+.signin-illustration{display:block;width:100%;height:auto;grid-area:1/1;aspect-ratio:808/650}
+.signin-tray{position:absolute;left:53%;right:4.6%;bottom:41.8%;z-index:2;min-width:0}
+.signin-card{padding:clamp(.75rem,1.65vw,1.25rem);border-radius:.85rem .85rem .5rem .5rem;background:#192325;color:var(--ink);border:1px solid #5e706c;box-shadow:0 .65rem 1.6rem #241d1160}
+.signin-card h1{font-size:clamp(1.23rem,2.35vw,1.75rem);line-height:1.14;margin:.3rem 0 .65rem}
+.signin-card .signin-label{font-size:.68rem;letter-spacing:.13em;text-transform:uppercase;color:#b2cfc6;font-weight:740;margin:0}
+.signin-card label{font-size:.86rem;margin:.45rem 0 .65rem}
+.signin-card button{width:100%}
+.signin-quote{position:absolute;z-index:1;top:6.5%;left:54.5%;margin:0;padding:.55rem .9rem;border:1.5px solid #453b33;border-radius:1.2rem;background:#fffbf1;color:#2a2420;font-family:Georgia,serif;font-size:clamp(1.04rem,2.35vw,1.39rem);font-style:italic;white-space:nowrap;box-shadow:0 .18rem 0 #402d171a}
+.signin-quote:after{content:"";position:absolute;z-index:-1;left:-.46rem;bottom:-.36rem;width:.85rem;height:.85rem;background:#fffbf1;border-bottom:1.5px solid #453b33;border-left:1.5px solid #453b33;transform:rotate(-22deg) skew(-12deg,-19deg);border-radius:0 0 0 .15rem}
+#login:has(#bootstrap:not([hidden])) .signin-scene{display:flex;flex-direction:column}
+#login:has(#bootstrap:not([hidden])) .signin-tray{position:static;width:100%}
+#login:has(#bootstrap:not([hidden])) .signin-card{border-radius:0;box-shadow:none;border:0;border-top:1px solid #5e706c}
+body:not(.signed-in) #status{margin-top:.65rem;display:block}
+@media(max-width:690px){.signin-scene{display:flex;flex-direction:column}.signin-tray{position:relative;inset:auto;width:100%;margin:0}.signin-card{border-radius:0;box-shadow:none;border:0;border-top:1px solid #5e706c;padding:1rem}.signin-quote{top:0;margin-top:5%;left:53%;font-size:clamp(.73rem,3.4vw,1.2rem);padding:.36rem .48rem;max-width:42%;white-space:normal;line-height:1.1}.signin-quote:after{left:-.28rem;bottom:-.22rem;width:.52rem;height:.53rem}}
 </style>
-<header class="masthead">
-<img class="mascot" src="/brand/walter-icon.png" alt="" width="96" height="96">
-<div><p class="eyebrow">Your on-demand voice-note butler</p><h1>WhatsApp Walter</h1>
-<p class="tagline">Another 20 min voice note has hit the inbox.</p></div>
-</header>
-<section><form id="login" hidden><div id="bootstrap" hidden><p>Use the setup key once to create your admin passkey.</p><label>One-time setup key <input id="key" type="password" autocomplete="off"></label></div><label><input id="remember" type="checkbox"> Keep me signed in on this browser for up to 7 days</label><button id="loginButton" class="primary" type="submit">Sign in with passkey</button></form><button id="logout" hidden>Sign out</button> <output id="status" role="status"></output></section>
-<main id="app" hidden>
-<section aria-labelledby="dashboardHeading">
-<h2 id="dashboardHeading">Walter dashboard</h2>
-<dl class="dashboard">
-<dt>WhatsApp connection</dt><dd id="dashConnection">Checking...</dd>
-<dt>Last voice note requested</dt><dd id="dashDetected">Checking...</dd>
-<dt>Last transcript completed</dt><dd id="dashTranscribed">Checking...</dd>
-<dt>Latest note</dt><dd id="dashWork">Checking...</dd>
-<dt>Time in this stage</dt><dd id="dashElapsed">Checking...</dd>
-<dt>Retry</dt><dd id="dashRetry">Checking...</dd>
-</dl>
-<p id="dashUpdated"></p>
-</section>
-<section aria-labelledby="connectorHeading"><h2 id="connectorHeading">ChatGPT connector</h2>
+<body><a class="skip" href="#workspace">Skip to content</a><header class="shell-head"><div class="masthead"><img class="mascot" src="/brand/walter-icon.png" alt="" width="44" height="44"><div><p class="brand-title">WhatsApp Walter</p><p class="eyebrow">Your on-demand voice-note butler</p></div></div><div class="actions"><button id="mobileMenu" aria-controls="workspaceNav" aria-expanded="false" type="button">Menu</button><button id="logout" type="button" hidden>Sign out</button></div></header><div class="auth"><form id="login" hidden><div class="signin-scene"><svg class="signin-illustration" viewBox="304 0 808 650" aria-hidden="true" focusable="false"><defs><linearGradient id="signin-paper" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#f9ead6"/><stop offset="1" stop-color="#faead5"/></linearGradient><clipPath id="signin-art-cut"><path d="M304 0H1112V183H730V377H1112V650H304Z"/></clipPath></defs><path d="M304 0H1112V650H304Z" fill="url(#signin-paper)"/><image href="/brand/walter-signin.png" width="1672" height="941" clip-path="url(#signin-art-cut)"/></svg><p class="signin-quote">“Your transcript, milord.”</p><div class="signin-tray"><div class="signin-card"><p class="signin-label">Private dashboard</p><h1>Sign in to Walter</h1><div id="bootstrap" hidden><p>Use the setup key once to create your admin passkey.</p><label>One-time setup key <input id="key" type="password" autocomplete="off"></label></div><label><input id="remember" type="checkbox"> Keep me signed in on this browser for up to 7 days</label><button id="loginButton" class="primary" type="submit">Sign in with passkey</button></div></div></div></form><output id="status" role="status"></output></div><main id="app" hidden><div class="layout"><nav class="workspace-nav" aria-label="Walter sections" id="workspaceNav"><p class="eyebrow nav-title">Workspace</p><a href="#overview" data-view="overview"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10l9-7 9 7v10H3z M9 20v-7h6v7"/></svg>Overview</a><a href="#outbox" data-view="outbox"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18v13H3z M3 11h5l2 3h4l2-3h5 M8 7V3h8v4"/></svg>Outbox<span class="badge warn count" id="outboxCount" hidden></span></a><a href="#connections" data-view="connections"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7H7a5 5 0 0 0 0 10h4m2-10h4a5 5 0 0 1 0 10h-2M8 12h8"/></svg>Connections</a><a href="#keys" data-view="keys"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 12a5 5 0 1 0-4-4l-7 7v5h5v-3h3z"/></svg>Agent keys</a><a href="#settings" data-view="settings"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16M9 3v6m6 0v6m-6 0v6"/></svg>Settings</a></nav><div class="workspace" id="workspace"><div class="view" id="view-overview" tabindex="-1"><header class="view-header"><div><h1 class="view-title">Overview</h1><p class="view-intro">What needs attention, and what Walter did most recently.</p></div><button id="overviewRefresh" type="button">Refresh status</button></header><section id="overviewAttention" class="attention between" hidden><div><h2 id="attentionTitle"></h2><p id="attentionMessage"></p></div><a id="attentionLink" class="button" href="#outbox">Review Outbox</a></section><div class="grid"><section><h2>WhatsApp connection</h2><span id="dashConnectionBadge" class="badge neutral">Checking</span><p id="dashConnection" class="muted"></p><a class="button" id="overviewLink" href="#connections/whatsapp">Manage connection</a></section><section><h2>Latest transcription</h2><p id="dashWork" class="badge neutral">Checking</p><dl class="dashboard"><dt>Last voice note requested</dt><dd id="dashDetected"></dd><dt>Last transcript completed</dt><dd id="dashTranscribed"></dd><dt>Time in this stage</dt><dd id="dashElapsed"></dd><dt>Retry</dt><dd id="dashRetry"></dd></dl><p class="help" id="noteRecovery" hidden></p></section></div><section><h2>Connector access</h2><div class="summary-row"><strong>ChatGPT</strong><p id="summary-chatgpt">Checking…</p><a class="button" href="#connections/chatgpt">ChatGPT permissions</a></div><span id="summary-open-webui" hidden></span></section><section class="between"><div><strong id="serviceActivity">On demand</strong><p class="help" id="serviceHint">Status checks do not open your chats.</p></div><p class="inline-status" role="status" id="dashUpdated"></p></section></div><div class="view" id="view-outbox" tabindex="-1" hidden><header class="view-header"><div><h1 class="view-title">Outbox</h1><p class="view-intro">Review the exact message, then check whether Walter confirmed it was sent.</p></div><button id="outbox" type="button">Refresh outbox</button></header><section><div class="filters"><label for="outboxFilter">Status</label><select id="outboxFilter"><option value="attention">Pending &amp; in progress</option><option value="issues">Needs attention</option><option value="history">History</option><option value="all">All</option></select><label for="outboxSource">Source</label><select id="outboxSource"><option value="all">All sources</option><option value="chatgpt">ChatGPT</option><option value="agent">Agent key</option></select></div><p role="status" id="outboxStatus" class="inline-status"></p><div id="sends"></div><button id="outboxMore" type="button" hidden>Load more records</button></section></div><div class="view" id="view-connections" tabindex="-1" hidden><header class="view-header"><div><h1 class="view-title">Connections</h1><p class="view-intro">Manage device linking and what each connector can do.</p></div></header><nav class="subnav" aria-label="Connection type"><a href="#connections/whatsapp" data-connection="whatsapp">WhatsApp</a><a href="#connections/chatgpt" data-connection="chatgpt">ChatGPT</a></nav><div id="deviceConnection"><section aria-labelledby="linkHeading"><h2 id="linkHeading">Link a WhatsApp device</h2>
+<p>In the WhatsApp mobile app, open <strong>Linked devices</strong> and choose <strong>Link a device</strong>. Scan the code on the WhatsApp Web login page from a second screen. Walter does not use SMS codes.</p>
+<p id="chromeHelp" hidden>This installation uses Walter’s dedicated Chrome window. Finish linking in that window.</p>
+<button class="primary" id="showqr" type="button">Show WhatsApp login page</button><button id="refresh" type="button">Refresh connection status</button>
+<p id="linkStatus" role="status" aria-live="polite"></p>
+<figure id="loginView" class="login-view" hidden><img id="qr" alt="Full WhatsApp Web login page with a device-linking QR code">
+<figcaption>This is a snapshot of WhatsApp Web, not an interactive page. Show it again if the QR code expires.</figcaption></figure>
+</section></div><div id="chatGPTConnection"><section aria-labelledby="connectorHeading"><h2 id="connectorHeading">ChatGPT connector</h2>
 <dl class="dashboard"><dt>Chat access</dt><dd id="connectorScope">Checking...</dd><dt>Send and reply</dt><dd id="connectorWrites">Checking...</dd></dl>
 <div id="connectorForm" hidden>
 <label><input id="connectorAll" type="checkbox"> All chats, including new chats</label>
@@ -50,25 +88,7 @@ output,code{overflow-wrap:anywhere}.row{border-top:1px solid var(--line);margin-
 <p>Leave the list empty with All chats off to block all reads. This does not enable sending.</p>
 <button id="connectorSave" class="primary" type="button">Save ChatGPT chat access</button>
 </div><p id="connectorStatus" role="status"></p>
-</section>
-<section aria-labelledby="linkHeading"><h2 id="linkHeading">Link a WhatsApp device</h2>
-<p>In the WhatsApp mobile app, open <strong>Linked devices</strong> and choose <strong>Link a device</strong>. Scan the code on the WhatsApp Web login page from a second screen. Walter does not use SMS codes.</p>
-<p id="chromeHelp" hidden>This installation uses Walter’s dedicated Chrome window. Finish linking in that window.</p>
-<button class="primary" id="showqr" type="button">Show WhatsApp login page</button><button id="refresh" type="button">Refresh connection status</button>
-<p id="linkStatus" role="status" aria-live="polite"></p>
-<figure id="loginView" class="login-view" hidden><img id="qr" alt="Full WhatsApp Web login page with a device-linking QR code">
-<figcaption>This is a snapshot of WhatsApp Web, not an interactive page. Show it again if the QR code expires.</figcaption></figure>
-</section>
-<section><h2>On-demand settings</h2><p>Walter only opens chats when a scoped agent requests it. Opening a chat may send a read receipt.</p><label>Default chat for new keys (optional) <input id="chat" maxlength="120"></label>
-<label>HTTPS Parakeet URL <input id="asr" type="url" placeholder="https://your-server.example"></label>
-<label>Message timezone override <input id="messageTimezone" maxlength="80" list="timezoneChoices" placeholder="Use host timezone" aria-describedby="timezoneHint"></label>
-<datalist id="timezoneChoices"></datalist><p id="timezoneHint"></p>
-<label>Audio retention (hours) <input id="audioHours" type="number" min="1" max="168"></label>
-<label>Message and transcript retention (days) <input id="itemDays" type="number" min="1" max="90"></label>
-<label>New sends <select id="send"><option value="off">Off</option><option value="approve">Approve each</option><option value="auto">Allow scoped agents</option></select></label>
-<label>Replies <select id="reply"><option value="off">Off</option><option value="approve">Approve each</option><option value="auto">Allow scoped agents</option></select></label>
-<button id="save" class="primary">Save settings</button></section>
-<section><h2>Agent keys</h2><p><a href="/api">API reference</a></p><label>Agent name <input id="label" maxlength="100"></label>
+</section></div><div id="policyConnection"><section hidden><div id="connectorPolicyPanels"></div></section></div></div><div class="view" id="view-keys" tabindex="-1" hidden><header class="view-header"><div><h1 class="view-title">Agent keys</h1><p class="view-intro">Issue or revoke scoped credentials.</p></div><a class="button" href="/api">API reference</a></header><section><h2>Existing keys</h2><div id="agents"></div></section><section><h2>Issue key</h2><details id="keyForm" class="advanced"><summary>Configure a new key</summary><div class="key-form"><label>Agent name <input id="label" maxlength="100"></label>
 <fieldset><legend>Chat access</legend>
 <label><input type="checkbox" id="allChats"> All chats for reading and allowed media, including new chats</label>
 <p>Sending and replying always require individually selected chats and their own permissions.</p>
@@ -79,6 +99,12 @@ output,code{overflow-wrap:anywhere}.row{border-top:1px solid var(--line);margin-
 <label>Selected chats (click a recent chat or enter one exact name per line)<br><textarea id="agentChats" rows="3" maxlength="12100"></textarea></label>
 <label><input type="checkbox" name="ops" value="read" checked> Read messages and transcripts</label><label><input type="checkbox" name="ops" value="audio"> Download and transcribe voice notes</label><label><input type="checkbox" name="ops" value="media"> Download photos and video</label>
 <label><input type="checkbox" name="ops" value="send"> Send new messages</label><label><input type="checkbox" name="ops" value="reply"> Reply to messages</label>
-<p id="agentChatHint"></p><label><input type="checkbox" id="connectorWriteKey"> ChatGPT write key (named chats and separate approval for every message)</label><button id="issue" class="primary" type="button">Issue key</button> <button id="copyKey" type="button" hidden>Copy key</button><p id="issueStatus" role="status"></p><output id="issued"></output><div id="agents"></div></section>
-<section><h2>Outbox</h2><button id="outbox">Refresh outbox</button><div id="sends"></div></section></main>
-<script src="/admin.js" defer></script>
+<p id="agentChatHint"></p><label><input type="checkbox" id="connectorWriteKey"> ChatGPT write key (named chats and separate approval for every message)</label><button id="issue" class="primary" type="button">Issue key</button></div></details><p id="issueStatus" role="status" class="inline-status"></p></section></div><div class="view" id="view-settings" tabindex="-1" hidden><header class="view-header"><div><h1 class="view-title">Settings</h1><p class="view-intro">Service configuration for on-demand operation.</p></div></header><div class="grid"><section><h2>Transcription</h2><label>HTTPS Parakeet URL <input id="asr" type="url" placeholder="https://your-server.example"></label>
+</section><section><h2>Time & retention</h2><label>Message timezone override <input id="messageTimezone" maxlength="80" list="timezoneChoices" placeholder="Use host timezone" aria-describedby="timezoneHint"></label>
+<datalist id="timezoneChoices"></datalist><p id="timezoneHint"></p>
+<label>Audio retention (hours) <input id="audioHours" type="number" min="1" max="168"></label>
+<label>Message and transcript retention (days) <input id="itemDays" type="number" min="1" max="90"></label>
+</section><section><h2>Sending</h2><label>New sends <select id="send"><option value="off">Off</option><option value="approve">Approve each</option><option value="auto">Allow scoped agents</option></select></label>
+<label>Replies <select id="reply"><option value="off">Off</option><option value="approve">Approve each</option><option value="auto">Allow scoped agents</option></select></label>
+</section><section><h2>Agent defaults</h2><label>Default chat for new keys (optional) <input id="chat" maxlength="120"></label>
+<p class="help">Walter only opens chats on request. Opening a chat can send a read receipt.</p></section></div><section class="between"><p id="settingsStatus" role="status" class="inline-status"></p><button id="save" class="primary" type="button">Save settings</button></section></div></div></div><dialog id="outReview" class="out-review" aria-labelledby="reviewTitle"><h2 id="reviewTitle">Review message</h2><dl><dt>Recipient</dt><dd id="reviewRecipient"></dd><dt id="reviewQuoteLabel">Replying to</dt><dd id="reviewQuote"></dd><dt>Exact message</dt><dd><pre id="reviewBody"></pre></dd></dl><p id="reviewState"></p><p id="reviewHint" class="help"></p><p id="reviewError" class="inline-status" role="status"></p><div class="actions modal-actions"><button id="reviewBack" type="button" autofocus>Back to Outbox</button><button id="reviewCancel" type="button" hidden>Cancel draft</button><button id="reviewApprove" type="button" class="primary" hidden>Approve and queue</button></div></dialog><dialog id="keyDialog" aria-labelledby="keyDialogTitle"><h2 id="keyDialogTitle">Your one-time key</h2><div class="one-time"><output id="issued"></output></div><p id="keyDialogStatus" class="help" role="status"></p><div class="actions"><button id="keyDialogClose" type="button" autofocus>Done</button><button id="copyKey" type="button" hidden>Copy key</button></div></dialog></main><script src="/admin.js" defer></script></body></html>

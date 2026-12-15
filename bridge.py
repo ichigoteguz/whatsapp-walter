@@ -340,6 +340,10 @@ def walter_icon():
     return send_file(Path(__file__).with_name('walter-icon.png'),mimetype='image/png')
 
 
+@app.get('/brand/walter-signin.png')
+def walter_signin_art():
+    return send_file(Path(__file__).with_name('walter-signin.png'),mimetype='image/png')
+
 @app.get('/admin/status')
 def status():
     admin()
@@ -565,6 +569,29 @@ def login_image():
 @app.get('/admin/sends')
 def pending():
     admin()
+    dashboard = request.args.get('dashboard') == '1'
+    if dashboard:
+        raw_offset = request.args.get('offset','0')
+        if not re.fullmatch(r'[0-9]{1,6}',raw_offset):
+            abort(400)
+        offset = int(raw_offset)
+        with db() as c:
+            rows = c.execute('''SELECT s.id,s.agent,s.chat,s.op,s.body,s.state,s.created,s.reply AS reply_item,
+                i.kind AS reply_kind, substr(i.body,1,300) AS reply_excerpt, a.scope AS agent_scope
+                FROM sends s JOIN agents a ON a.id=s.agent
+                LEFT JOIN items i ON i.id=s.reply AND i.chat=s.chat
+                ORDER BY CASE WHEN s.state='pending' AND s.created >
+                    ? - CASE WHEN json_extract(a.scope,'$.connector_write_only')=1 THEN 300 ELSE 3600 END
+                    THEN 0 WHEN s.state IN ('queued','dispatching') THEN 1 ELSE 2 END,
+                    s.created DESC,s.rowid DESC LIMIT 26 OFFSET ?''',(int(time.time()),offset)).fetchall()
+            payload=[]
+            for r in rows[:25]:
+                rec={k:r[k] for k in ('id','chat','op','body','state','created','reply_item','reply_kind','reply_excerpt')}
+                if r['state'] in ('pending','queued') and approval_expired(c,r):
+                    rec['state']='expired'
+                rec['source']='chatgpt' if json.loads(r['agent_scope']).get('connector_write_only') is True else 'agent'
+                payload.append(rec)
+            return {'rows':payload,'more':len(rows)>25}
     with db() as c:
         rows=c.execute('''SELECT s.id,s.chat,s.op,s.body,s.state,s.created,s.reply AS reply_item,
             i.kind AS reply_kind,substr(i.body,1,300) AS reply_excerpt,

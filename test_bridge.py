@@ -755,7 +755,8 @@ class AgentKeyDashboard(unittest.TestCase):
             try:
                 ctx=chromium.new_context()
                 ctx.add_cookies([{'name':b.ADMIN_COOKIE,'value':cookie,'domain':'localhost','path':'/admin','httpOnly':True}])
-                page=ctx.new_page(); page.goto(url)
+                page=ctx.new_page(); page.goto(url+'#keys')
+                page.get_by_text('Configure a new key',exact=True).click()
                 issue=page.get_by_role('button',name='Issue key',exact=True)
                 issue.click()
                 expect(page.locator('#issueStatus')).to_have_text('Enter an agent name.')

@@ -1,0 +1,96 @@
+
+from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+import threading
+from pathlib import Path
+import os,json
+from playwright.sync_api import sync_playwright, expect
+root=Path(__file__).resolve().parent
+routes=['overview','outbox','connections','keys','instructions','settings']
+calls=[]
+class Server(SimpleHTTPRequestHandler):
+    def log_message(self,*args): pass
+    def do_GET(self):
+        f=root/('admin.html' if self.path=='/' else self.path.removeprefix('/'))
+        if f in (root/'admin.html',root/'admin.js',root/'walter-icon.png'):
+            self.send_response(200); self.send_header('Content-Type', {'html':'text/html','js':'application/javascript','png':'image/png'}[f.suffix[1:]]); self.end_headers(); self.wfile.write(f.read_bytes())
+        else: self.send_error(404)
+s=ThreadingHTTPServer(('127.0.0.1',0),Server)
+threading.Thread(target=s.serve_forever,daemon=True).start()
+URL=f'http://127.0.0.1:{s.server_port}'
+note=dict(state='ready',created=1791200100,tries=0)
+draft=dict(id='test-1',chat='Orchard Workshop',state='pending',op='reply',body='Thanks.\n\nI’ll bring it.',created=1791200100,reply_kind='voice',reply_item='synthetic-id',source='agent')
+uncertain=draft|dict(id='test-2',state='unknown',op='send')
+base=dict(state='linked',browser_mode='docker',chat='',timezone_override_supported=True,host_timezone='America/New_York',effective_timezone='America/New_York',message_timezone='',asr='https://asr.example.test',send='approve',reply='approve',audio_hours=24,item_days=14)
+state={'locked':False,'stale':False,'guide':{'Orchard Workshop':'Riley is the owner.'},'writes':[]}
+def route(r):
+    q=r.request; path=q.url.split(URL)[-1]; method=q.method; calls.append((method,path))
+    if state['locked'] and path not in ('/admin/passkey',):
+        return r.fulfill(status=401,json={'error':'Unauthorized'})
+    if path=='/admin/passkey': value=dict(enrolled=True,same_site=True)
+    elif path=='/admin/status': value=base
+    elif path=='/admin/dashboard':
+        if state['stale']: return r.fulfill(status=500,json={})
+        value=dict(checked_at=1791200200,connection=base['state'],since=1791200000,note=note,last_transcribed=1791200125,effective_timezone='America/New_York')
+    elif path=='/admin/chatgpt-access': value=dict(send='off',reply='approve',reply_chats=['Orchard Workshop'],chats=['Orchard Workshop'],all_chats=False,mode='scoped')
+    elif path.endswith('/interpretation'):
+        if method=='PUT':
+            data=q.post_data_json; state['guide'][data['chat']]=data['instructions']
+        value={'guides':state['guide']}
+    elif path=='/admin/agents': value=[]
+    elif path.startswith('/admin/chat-options'): value=dict(chats=['Orchard Workshop'],more=False)
+    elif path=='/admin/sends?dashboard=1&offset=0': value=dict(rows=[draft,uncertain],more=True)
+    elif path=='/admin/sends?dashboard=1&offset=2': value=dict(rows=[draft|dict(id='historic',state='sent')],more=False)
+    elif path.startswith('/admin/sends/test-1/approve'):
+        assert method=='POST';state['writes'].append(path);draft['state']='queued';value=dict(ok=True)
+    elif path=='/admin/settings': value=dict(ok=True)
+    else: raise AssertionError(path)
+    r.fulfill(json=value)
+with sync_playwright() as w:
+    browser=w.chromium.launch(args=['--no-sandbox'])
+    tab=browser.new_page(viewport={'width':1280,'height':810})
+    tab.route('**/admin/**',route)
+    errors=[]
+    tab.on('pageerror',lambda err:errors.append(str(err)))
+    def elm(ident):return tab.locator('#'+ident)
+    def dest(name):return tab.locator(f'.workspace-nav [data-view="{name}"]')
+    tab.goto(URL)
+    expect(elm('dashConnectionBadge')).to_have_text('Linked')
+    expect(elm('attentionTitle')).to_contain_text('1')
+    assert not any('chat-options' in p for m,p in calls),calls
+    state['stale']=True;elm('overviewRefresh').click();expect(elm('dashUpdated')).to_contain_text('stale');state['stale']=False
+    tab.locator('#attentionLink').click();expect(elm('view-outbox')).to_be_visible()
+    tab.get_by_role('button',name='Review draft',exact=True).click()
+    expect(elm('reviewBody')).to_have_text(draft['body'])
+    assert elm('reviewBody').text_content()==draft['body']
+    expect(elm('reviewQuote')).to_have_text('Voice note')
+    assert not state['writes']
+    tab.keyboard.press('Escape');expect(tab.get_by_role('button',name='Review draft',exact=True)).to_be_focused()
+    tab.get_by_role('button',name='Review draft',exact=True).click()
+    elm('reviewApprove').click();expect(elm('outboxStatus')).to_contain_text('Delivery has not been confirmed');assert len(state['writes'])==1
+    elm('outboxFilter').select_option('issues')
+    tab.get_by_role('button',name='View details').click()
+    expect(elm('reviewHint')).to_contain_text('Check WhatsApp before retrying')
+    expect(elm('reviewApprove')).to_be_hidden();elm('reviewBack').click()
+    elm('outboxMore').click();elm('outboxFilter').select_option('history');expect(elm('sends')).to_contain_text('Sent confirmed')
+    dest('connections').click();tab.get_by_role('link',name='ChatGPT',exact=True).click()
+    expect(elm('connectorForm')).to_be_visible()
+    expect(elm('connectorScope')).to_contain_text('Orchard Workshop')
+    expect(elm('connectorWrites')).to_contain_text('Reply')
+    dest('settings').click();expect(elm('timezoneHint')).to_contain_text('America/New_York')
+    dest('keys').click();expect(elm('chatOptions')).to_contain_text('Orchard Workshop')
+    assert not errors,errors
+    tab.reload();expect(elm('view-keys')).to_be_visible()
+    tab.set_viewport_size({'width':320,'height':740});expect(elm('mobileMenu')).to_be_visible()
+    elm('mobileMenu').click();dest('outbox').click();expect(elm('workspaceNav')).to_be_hidden()
+    assert tab.evaluate('document.documentElement.scrollWidth === innerWidth')
+    elm('outboxFilter').select_option('issues');tab.get_by_role('button',name='View details').click()
+    assert elm('outReview').evaluate('el=>el.getBoundingClientRect().right <= innerWidth && el.getBoundingClientRect().left >= 0')
+    elm('reviewBack').click()
+    base['state']='link_required'
+    elm('mobileMenu').click();dest('overview').click()
+    expect(elm('overviewLink')).to_have_text('Link WhatsApp')
+    elm('overviewLink').click();expect(elm('showqr')).to_be_visible()
+    state['locked']=True;tab.reload();expect(elm('loginButton')).to_have_text('Sign in with passkey');expect(elm('app')).to_be_hidden()
+    assert not errors,errors
+    browser.close()
+print('Dashboard browser checks passed: status, links, drafts, connector scope, keys, narrow phone layout, and sign-in.')
