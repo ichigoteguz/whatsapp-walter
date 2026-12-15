@@ -28,7 +28,7 @@ from webauthn.helpers import bytes_to_base64url, base64url_to_bytes
 from webauthn.helpers.exceptions import WebAuthnException
 from webauthn.helpers.structs import (AuthenticatorSelectionCriteria, ResidentKeyRequirement,
                                       UserVerificationRequirement, PublicKeyCredentialDescriptor)
-from browser import Browser, UIError, EXTENSIONS, FILE_LIMIT
+from browser import Browser, UIError, SendUIError, SEND_STAGES, EXTENSIONS, FILE_LIMIT
 from host_browser import HostBrowser, serve_one, prune
 
 P = Path(os.environ.get('BRIDGE_DATA','./data')).resolve()
@@ -44,7 +44,7 @@ app.config['MAX_CONTENT_LENGTH']=32*1024
 Q=queue.Queue(maxsize=4)
 HOST_BROWSER_IPC = os.environ.get('WA_HOST_BROWSER_IPC')
 CONTAINER_CHANNEL = os.environ.get('WA_CONTAINER_BROWSER_CHANNEL') or None
-WINDOWLESS_PILOT_OPS = frozenset({'status','catalog','latest_incoming_voice','voice_pair','latest_voice_target','latest_voice_batch','latest_text_messages','sidebar_diagnostic','sidebar_layout','dismiss_sidebar_intro','sidebar_intro_state'})
+WINDOWLESS_PILOT_OPS = frozenset({'status','catalog','latest_incoming_voice','voice_pair','latest_voice_target','latest_voice_batch','latest_text_messages','sidebar_diagnostic','sidebar_layout','dismiss_sidebar_intro','sidebar_intro_state','probe_reply_preview'})
 if CONTAINER_CHANNEL not in (None,'chrome'):
     raise RuntimeError('Unsupported container browser channel')
 STATE={'state':'starting','changed_at':int(time.time())}
@@ -281,12 +281,48 @@ def admin():
             ADMIN_SESSIONS.pop(sid,None)
             abort(401)
 
+def agent_grant(c,ident):
+    r=c.execute('SELECT scope FROM agents WHERE id=? AND enabled=1',(ident,)).fetchone()
+    return json.loads(r['scope']) if r else {}
+
+
+def operation_rule(grant,op):
+    if op not in grant.get('ops',[]):
+        return {'mode':'off','chats':[]}
+    rules=grant.get('access_rules')
+    if isinstance(rules,dict) and op in rules:
+        return rules[op]
+    chats=grant.get('chats',[])
+    mode='all' if grant.get('all_chats') is True and op in ('read','audio','media') else ('selected' if chats else 'off')
+    return {'mode':mode,'chats':chats if mode=='selected' else []}
+
+
 def scope(c,agent,op,chat):
-    r=c.execute('SELECT * FROM agents WHERE id=? AND enabled=1',(agent,)).fetchone()
-    s=json.loads(r['scope']) if r else {}
-    return op in s.get('ops',[]) and (
-        chat in s.get('chats',[]) or
-        (s.get('all_chats') is True and op in ('read','audio','media')))
+    if not isinstance(chat,str) or not chat or len(chat)>120 or chat!=chat.strip() or not chat.isprintable():
+        return False
+    grant=agent_grant(c,agent)
+    rule=operation_rule(grant,op)
+    return rule.get('mode')=='all' or (rule.get('mode')=='selected' and chat in rule.get('chats',[]))
+
+
+def validate_connector_policy(value, supported):
+    if not isinstance(value,dict) or set(value)!={'approval_required','rules'} or type(value['approval_required']) is not bool:
+        abort(400)
+    rules=value['rules']
+    if not isinstance(rules,dict) or set(rules)!=set(supported):
+        abort(400)
+    clean={}
+    for op in supported:
+        rule=rules[op]
+        if not isinstance(rule,dict) or set(rule)!={'mode','chats'} or rule['mode'] not in ('off','selected','all'):
+            abort(400)
+        chats=rule['chats']
+        if (not isinstance(chats,list) or len(chats)>100 or (bool(chats)!=(rule['mode']=='selected'))
+            or any(not isinstance(x,str) or not x or len(x)>120 or x!=x.strip() or not x.isprintable() for x in chats)):
+            abort(400)
+        clean[op]={'mode':rule['mode'],'chats':list(dict.fromkeys(chats))}
+    return {'approval_required':value['approval_required'],'rules':clean}
+
 
 def agent(c):
     h=hashlib.sha256(token().encode()).hexdigest()
@@ -395,6 +431,24 @@ def connector_config(c):
         v={}
     if not isinstance(v,dict): v={}
     result={'mode':'unconfigured','chats':[],'all_chats':False,'send':'unavailable','reply':'unavailable'}
+    if v.get('mode')=='unified':
+        ident=v.get('agent_id')
+        if ident!=get(c,'chatgpt_unified_agent'):
+            return result
+        grant=agent_grant(c,ident)
+        if grant.get('connector_unified') is not True:
+            return result
+        read=operation_rule(grant,'read')
+        result.update(mode='scoped',chats=read['chats'],all_chats=read['mode']=='all',agent_id=ident)
+        for op in ('send','reply'):
+            rule=operation_rule(grant,op)
+            if rule['mode']!='off' and get(c,op,'off')!='off':
+                required=(not hosted_policy_ready() or get(c,'connector_approval_chatgpt',True) or
+                          get(c,op,'off')=='approve')
+                result[op]='approve' if required else 'auto'
+                result[op+'_chats']=rule['chats']
+                result[op+'_all_chats']=rule['mode']=='all'
+        return result
     if v.get('mode')=='pilot' and isinstance(v.get('chat'),str) and 0<len(v['chat'])<=120:
         result.update(mode='pilot',chats=[v['chat']])
     elif v.get('mode')=='scoped':
@@ -403,7 +457,8 @@ def connector_config(c):
         if enabled:
             policy=json.loads(enabled['scope'])
             if set(policy.get('ops',[]))=={'read','audio'}:
-                result.update(mode='scoped',chats=policy.get('chats',[]),all_chats=policy.get('all_chats') is True,agent_id=ident)
+                read=operation_rule(policy,'read')
+                result.update(mode='scoped',chats=read['chats'],all_chats=read['mode']=='all',agent_id=ident)
         if result['mode']!='scoped': result['mode']='key_unavailable'
         else:
             for op in ('send','reply'):
@@ -411,9 +466,11 @@ def connector_config(c):
                 grant=c.execute('SELECT scope FROM agents WHERE id=? AND enabled=1',(writer,)).fetchone() if isinstance(writer,str) and re.fullmatch(r'[a-f0-9]{32}',writer) else None
                 if grant and get(c,op,'off')!='off':
                     policy=json.loads(grant['scope'])
-                    if policy.get('connector_write_only') is True and op in policy.get('ops',[]) and not policy.get('all_chats'):
+                    rule=operation_rule(policy,op)
+                    if policy.get('connector_write_only') is True and rule['mode']!='off':
                         result[op]='approve'
-                        result[op+'_chats']=policy.get('chats',[])
+                        result[op+'_chats']=rule['chats']
+                        result[op+'_all_chats']=rule['mode']=='all'
     return result
 
 @app.route('/admin/chatgpt-access',methods=['GET','PUT'])
@@ -430,9 +487,349 @@ def chatgpt_access():
     with LOCK,db() as c:
         bound=connector_config(c)
         if bound['mode']!='scoped': return {'error':'The dashboard-managed connector is not active.'},409
+        if 'access_rules' in agent_grant(c,bound['agent_id']):
+            return {'error':'Use the connector policy panel instead.'},409
         policy={'ops':['read','audio'],'chats':[] if all_chats else list(dict.fromkeys(chats)),'all_chats':all_chats}
         c.execute('UPDATE agents SET scope=? WHERE id=? AND enabled=1',(json.dumps(policy),bound['agent_id']))
         return connector_config(c)
+
+# This API is for the owner dashboard, not installed model tools. It writes
+# existing scope rows in place so the agent's secret never changes on an edit.
+def connector_bindings(c,name):
+    if name=='open-webui':
+        ident=get(c,'open_webui_connector_agent')
+        grant=agent_grant(c,ident)
+        return {op:ident for op in OPS if grant.get('managed_connector')=='open-webui' and op in grant.get('ops',[])}
+    if name!='chatgpt':
+        abort(404)
+    try:
+        with CONNECTOR_RUNTIME.open(encoding='utf-8') as f:
+            state=json.loads(f.read(8192))
+    except (OSError,ValueError):
+        return {}
+    if not isinstance(state,dict):
+        return {}
+    if state.get('mode')=='unified':
+        ident=state.get('agent_id')
+        grant=agent_grant(c,ident)
+        if ident==get(c,'chatgpt_unified_agent') and grant.get('connector_unified') is True:
+            supported={'read','audio'} | {op for op in ('send','reply','media') if state.get(op+'_available') is True}
+            return {op:ident for op in OPS if op in supported and op in grant.get('ops',[])}
+        return {}
+    if state.get('mode')!='scoped':
+        return {}
+    result={}
+    for op in ('read','audio','media','send','reply'):
+        ident=state.get(op+'_agent_id') if op in ('send','reply') else state.get('agent_id')
+        if not isinstance(ident,str) or not re.fullmatch(r'[a-f0-9]{32}',ident):
+            continue
+        grant=agent_grant(c,ident)
+        has_write=grant.get('connector_write_only') is True
+        if op in grant.get('ops',[]) and has_write==(op in ('send','reply')):
+            result[op]=ident
+    return result
+
+
+def hosted_policy_ready():
+    try:
+        with CONNECTOR_RUNTIME.open(encoding='utf-8') as f:
+            reported=json.loads(f.read(8192))
+        return (isinstance(reported,dict) and reported.get('policy_v2') is True and
+                time.time()-CONNECTOR_RUNTIME.stat().st_mtime<35)
+    except (OSError,ValueError):
+        return False
+
+
+def connector_policy_view(c,name,bindings):
+    rules={op:operation_rule(agent_grant(c,ident),op) for op,ident in bindings.items()}
+    locked=name=='chatgpt' and not hosted_policy_ready()
+    configured=get(c,'connector_approval_'+name,True)
+    return {'connector':name,'ready':bool(bindings),'rules':rules,
+            'approval_effective':configured or locked,
+            'approval_required_globally':[op for op in ('send','reply') if get(c,op,'off')=='approve'],
+            'remote_review_configured':name=='open-webui' and bool(PHONE_ORIGIN) if 'PHONE_ORIGIN' in globals() else False,
+            'remote_review_enrolled':name=='open-webui' and bool(get(c,'phone_review_passkey')),
+            'approval_required':configured,
+            'approval_configurable':name=='open-webui' or hosted_policy_ready(),
+            'actions_off_globally':[op for op in ('send','reply') if get(c,op,'off')=='off']}
+
+
+@app.route('/admin/connectors/<name>/policy',methods=['GET','PUT'])
+def connector_policy(name):
+    admin()
+    with LOCK,db() as c:
+        bindings=connector_bindings(c,name)
+        prior=connector_policy_view(c,name,bindings)
+        if request.method=='GET':
+            return prior
+        if not bindings:
+            abort(409)
+        next_policy=validate_connector_policy(js(),bindings)
+        if name=='chatgpt' and not next_policy['approval_required'] and prior['approval_required'] and not hosted_policy_ready():
+            return {'error':'The hosted ChatGPT relay still requires approval.'},409
+        if next_policy=={'rules':prior['rules'],'approval_required':prior['approval_required']}:
+            return prior
+        # An edit must never release work prepared under different policy.
+        for ident in set(bindings.values()):
+            grant=agent_grant(c,ident)
+            rules=dict(grant.get('access_rules',{}))
+            rules.update({op:next_policy['rules'][op] for op,key in bindings.items()
+                          if key==ident and next_policy['rules'][op]!=prior['rules'][op]})
+            grant.update(access_rules=rules,managed_connector=name)
+            c.execute('UPDATE agents SET scope=? WHERE id=? AND enabled=1',(json.dumps(grant),ident))
+            c.execute("UPDATE sends SET state='cancelled' WHERE agent=? AND state IN ('pending','queued')",(ident,))
+        put(c,'connector_approval_'+name,next_policy['approval_required'])
+        put(c,'connector_policy_epoch_'+name,get(c,'connector_policy_epoch_'+name,0)+1)
+        return connector_policy_view(c,name,bindings)
+
+
+@app.post('/admin/connectors/open-webui/key')
+def issue_open_webui_connector():
+    admin()
+    if js()!={}:
+        abort(400)
+    with LOCK,db() as c:
+        if connector_bindings(c,'open-webui'):
+            return {'error':'Revoke the existing managed key before issuing a replacement.'},409
+        ident=uuid.uuid4().hex
+        key=secrets.token_urlsafe(36)
+        grant={'ops':list(OPS),'chats':[],'all_chats':False,'connector_write_only':True,
+               'managed_connector':'open-webui','access_rules':{op:{'mode':'off','chats':[]} for op in OPS}}
+        c.execute('INSERT INTO agents VALUES(?,?,?,?,1)',(ident,'Open WebUI managed connector',hashlib.sha256(key.encode()).hexdigest(),json.dumps(grant)))
+        put(c,'open_webui_connector_agent',ident)
+        put(c,'connector_approval_open-webui',True)
+        return {'id':ident,'token':key},201
+
+
+# Optional, separate HTTPS origin on a private VPN/reverse proxy. This origin
+# is never added to admin_origin(): the remote credential can only review.
+PHONE_ORIGIN=os.environ.get('WA_PHONE_REVIEW_ORIGIN','').rstrip('/')
+if PHONE_ORIGIN:
+    parsed=urlparse(PHONE_ORIGIN)
+    if (parsed.scheme!='https' or not parsed.hostname or parsed.username or parsed.password
+        or parsed.path or parsed.query or parsed.fragment or not re.fullmatch(r'[a-z0-9.-]+',parsed.hostname)
+        or '.' not in parsed.hostname or re.fullmatch(r'[0-9.]+',parsed.hostname)
+        or parsed.netloc==urlparse(BASE).netloc):
+        raise RuntimeError('Phone review needs its own HTTPS VPN hostname')
+
+PHONE_LOCK=threading.RLock()
+PHONE_SETUP=None
+PHONE_SESSIONS={}
+PHONE_COOKIE='walter_phone_review'
+
+def phone_origin():
+    if not PHONE_ORIGIN or request.host!=urlparse(PHONE_ORIGIN).netloc:
+        abort(404)
+    if request.method!='GET' and request.headers.get('Origin')!=PHONE_ORIGIN:
+        abort(403)
+    return PHONE_ORIGIN
+
+def phone_session():
+    origin=phone_origin()
+    raw=request.cookies.get(PHONE_COOKIE,'')
+    if not re.fullmatch(r'[A-Za-z0-9_-]{43}',raw):
+        abort(401)
+    with PHONE_LOCK:
+        if PHONE_SESSIONS.get(hashlib.sha256(raw.encode()).digest(),0)<=time.monotonic():
+            abort(401)
+    return origin
+
+def phone_sign_in_response():
+    secret=secrets.token_urlsafe(32)
+    now=time.monotonic()
+    with PHONE_LOCK:
+        for k,until in list(PHONE_SESSIONS.items()):
+            if until<=now:
+                PHONE_SESSIONS.pop(k,None)
+        if len(PHONE_SESSIONS)>=16:
+            PHONE_SESSIONS.pop(next(iter(PHONE_SESSIONS)))
+        PHONE_SESSIONS[hashlib.sha256(secret.encode()).digest()]=now+900
+    r=jsonify(ok=True)
+    r.set_cookie(PHONE_COOKIE,secret,max_age=900,path='/review-api',secure=True,httponly=True,samesite='Strict')
+    return r
+
+@app.post('/admin/connectors/open-webui/phone-enrollment')
+def phone_enrollment():
+    global PHONE_SETUP
+    admin()
+    if not PHONE_ORIGIN or js()!={}:
+        abort(400)
+    with PHONE_LOCK,db() as c:
+        if get(c,'phone_review_passkey'):
+            abort(409)
+        key=secrets.token_urlsafe(24)
+        PHONE_SETUP=(hashlib.sha256(key.encode()).digest(),time.monotonic()+300)
+    return {'code':key,'url':PHONE_ORIGIN+'/review','expires_in':300}
+
+@app.get('/review')
+@app.get('/review/<ident>')
+def phone_review_page(ident=None):
+    phone_origin()
+    if ident is not None and not re.fullmatch(r'[0-9a-f]{32}',ident):
+        abort(404)
+    return send_file(Path(__file__).parent/'review.html')
+
+@app.get('/review-ui.js')
+def phone_review_script():
+    phone_origin()
+    return send_file(Path(__file__).parent/'review.js',mimetype='text/javascript')
+
+@app.get('/review-api/status')
+def phone_review_status():
+    phone_origin()
+    with db() as c:
+        return {'enrolled':bool(get(c,'phone_review_passkey'))}
+
+def enrollment_code(code):
+    return (isinstance(code,str) and re.fullmatch(r'[A-Za-z0-9_-]{32}',code)
+            and PHONE_SETUP and PHONE_SETUP[1]>time.monotonic()
+            and secrets.compare_digest(PHONE_SETUP[0],hashlib.sha256(code.encode()).digest()))
+
+@app.post('/review-api/passkey/<action>')
+def phone_passkey(action):
+    global PHONE_SETUP
+    origin=phone_origin()
+    rp=urlparse(origin).hostname
+    body=js()
+    with PHONE_LOCK,db() as c:
+        key=get(c,'phone_review_passkey')
+        if action in ('enroll','register'):
+            if key or not enrollment_code(body.get('code')):
+                abort(403)
+            if action=='enroll':
+                opts=generate_registration_options(rp_id=rp,rp_name='Walter review',user_id=b'walter-review-owner',
+                    user_name='walter-review-owner',user_display_name='Walter review',timeout=120000,
+                    authenticator_selection=AuthenticatorSelectionCriteria(
+                        resident_key=ResidentKeyRequirement.REQUIRED,user_verification=UserVerificationRequirement.REQUIRED))
+                return begin_ceremony('phone-register',origin,opts)
+            challenge=take_ceremony('phone-register',origin,body)
+            try:
+                v=verify_registration_response(credential=body['credential'],expected_challenge=challenge,
+                    expected_origin=origin,expected_rp_id=rp,require_user_verification=True)
+            except (WebAuthnException,ValueError,TypeError,KeyError):
+                abort(400)
+            put(c,'phone_review_passkey',{'id':bytes_to_base64url(v.credential_id),
+                'key':bytes_to_base64url(v.credential_public_key),'count':v.sign_count,'origin':origin})
+            PHONE_SETUP=None
+            return phone_sign_in_response()
+        if not key or key['origin']!=origin:
+            abort(403)
+        if action=='challenge':
+            opts=generate_authentication_options(rp_id=rp,timeout=120000,
+                allow_credentials=[PublicKeyCredentialDescriptor(id=base64url_to_bytes(key['id']))],
+                user_verification=UserVerificationRequirement.REQUIRED)
+            return begin_ceremony('phone-signin',origin,opts)
+        if action!='signin':
+            abort(404)
+        challenge=take_ceremony('phone-signin',origin,body)
+        if body['credential'].get('id')!=key['id']:
+            abort(403)
+        try:
+            v=verify_authentication_response(credential=body['credential'],expected_challenge=challenge,
+                expected_origin=origin,expected_rp_id=rp,credential_public_key=base64url_to_bytes(key['key']),
+                credential_current_sign_count=key['count'],require_user_verification=True)
+        except (WebAuthnException,ValueError,TypeError,KeyError):
+            abort(401)
+        key['count']=v.new_sign_count
+        put(c,'phone_review_passkey',key)
+        return phone_sign_in_response()
+
+@app.delete('/admin/connectors/open-webui/phone-enrollment')
+def revoke_phone_reviewer():
+    global PHONE_SETUP
+    admin()
+    with PHONE_LOCK,db() as c:
+        c.execute("DELETE FROM cfg WHERE key='phone_review_passkey'")
+        PHONE_SETUP=None
+        PHONE_SESSIONS.clear()
+    return {'ok':True}
+
+@app.route('/review-api/drafts/<ident>',methods=['GET','POST'])
+def phone_draft(ident):
+    phone_session()
+    if not re.fullmatch(r'[0-9a-f]{32}',ident):
+        abort(404)
+    with LOCK,db() as c:
+        row=c.execute('SELECT * FROM sends WHERE id=?',(ident,)).fetchone()
+        if (not row or row['agent']!=get(c,'open_webui_connector_agent') or
+                agent_grant(c,row['agent']).get('managed_connector')!='open-webui' or
+                row['state']!='pending' or
+                approval_expired(c,row) or not scope(c,row['agent'],row['op'],row['chat']) or
+                get(c,row['op'],'off')=='off'):
+            abort(404)
+        quote=None
+        if row['reply']:
+            target=c.execute('SELECT kind,substr(body,1,300) AS excerpt FROM items WHERE id=? AND chat=?',(row['reply'],row['chat'])).fetchone()
+            if not target:
+                abort(404)
+            quote=dict(target)
+        if request.method=='GET':
+            return {'chat':row['chat'],'text':row['body'],'op':row['op'],'quote':quote}
+        if js()!={'decision':'approve'}:
+            abort(400)
+        c.execute("UPDATE sends SET state='queued' WHERE id=? AND state='pending'",(ident,))
+        return {'state':'queued'}
+
+
+# Open WebUI can request approval in its existing signed-in chat. This server
+# credential is separate from the model connector's bearer key; no approval
+# operation is included in the OpenAPI tools visible to the model.
+@app.post('/admin/connectors/open-webui/native-approval-key')
+def issue_native_review_key():
+    admin()
+    if js()!={}:
+        abort(400)
+    with LOCK,db() as c:
+        bindings=connector_bindings(c,'open-webui')
+        ident=bindings.get('send')
+        if not ident:
+            abort(409)
+        key=secrets.token_urlsafe(36)
+        put(c,'open_webui_native_review',{'agent':ident,'hash':hashlib.sha256(key.encode()).hexdigest()})
+        return {'token':key},201
+
+
+@app.delete('/admin/connectors/open-webui/native-approval-key')
+def revoke_native_review_key():
+    admin()
+    with LOCK,db() as c:
+        c.execute("DELETE FROM cfg WHERE key='open_webui_native_review'")
+    return {'ok':True}
+
+
+@app.route('/v1/ui-review/<ident>',methods=['GET','POST'])
+def native_review_draft(ident):
+    key=request.headers.get('X-Walter-UI-Approval','')
+    if not re.fullmatch(r'[A-Za-z0-9_-]{48}',key):
+        abort(401)
+    if not re.fullmatch(r'[0-9a-f]{32}',ident):
+        abort(404)
+    with LOCK,db() as c:
+        a=agent(c)
+        auth=get(c,'open_webui_native_review',{})
+        if (auth.get('agent')!=a or a!=get(c,'open_webui_connector_agent') or
+                not hmac.compare_digest(auth.get('hash',''),hashlib.sha256(key.encode()).hexdigest())):
+            abort(403)
+        row=c.execute("SELECT * FROM sends WHERE id=? AND agent=? AND state='pending'",(ident,a)).fetchone()
+        if (not row or approval_expired(c,row) or get(c,row['op'],'off')=='off' or
+                not scope(c,a,row['op'],row['chat'])):
+            abort(404)
+        quote=None
+        if row['reply']:
+            item=c.execute('SELECT kind,substr(body,1,300) AS excerpt FROM items WHERE id=? AND chat=?',(row['reply'],row['chat'])).fetchone()
+            if not item:
+                abort(404)
+            quote=dict(item)
+        digest=hashlib.sha256(json.dumps([ident,row['op'],row['chat'],row['body'],row['reply']],
+                                       ensure_ascii=False,separators=(',',':')).encode('utf-8')).hexdigest()
+        if request.method=='GET':
+            return {'op':row['op'],'chat':row['chat'],'text':row['body'],'quote':quote,'digest':digest}
+        confirmation=js()
+        if set(confirmation)!={'decision','digest'} or confirmation['decision']!='approve' or not isinstance(confirmation['digest'],str) or not hmac.compare_digest(confirmation['digest'],digest):
+            abort(409)
+        c.execute("UPDATE sends SET state='queued' WHERE id=? AND state='pending'",(ident,))
+        return {'id':ident,'state':'queued'}
+
 
 ASR_ACTIVE = None
 
@@ -576,6 +973,7 @@ def pending():
             abort(400)
         offset = int(raw_offset)
         with db() as c:
+            managed = get(c,'open_webui_connector_agent')
             rows = c.execute('''SELECT s.id,s.agent,s.chat,s.op,s.body,s.state,s.created,s.reply AS reply_item,
                 i.kind AS reply_kind, substr(i.body,1,300) AS reply_excerpt, a.scope AS agent_scope
                 FROM sends s JOIN agents a ON a.id=s.agent
@@ -589,7 +987,8 @@ def pending():
                 rec={k:r[k] for k in ('id','chat','op','body','state','created','reply_item','reply_kind','reply_excerpt')}
                 if r['state'] in ('pending','queued') and approval_expired(c,r):
                     rec['state']='expired'
-                rec['source']='chatgpt' if json.loads(r['agent_scope']).get('connector_write_only') is True else 'agent'
+                grant=json.loads(r['agent_scope'])
+                rec['source']='open-webui' if r['agent']==managed else 'chatgpt' if grant.get('connector_write_only') is True or grant.get('connector_unified') is True else 'agent'
                 payload.append(rec)
             return {'rows':payload,'more':len(rows)>25}
     with db() as c:
@@ -627,13 +1026,47 @@ def feed():
         return {'next':rows[-1]['seq'] if rows else cursor,'events':[
             dict(x)|{'untrusted_content':True} for x in rows if x['chat'] is None or scope(c,a,'read',x['chat'])]}
 
+# Stored in Walter's private data volume, never in connector exports.
+GUIDE_KEY='open_webui_interpretation_guides_v1'
+CHAT_ORDER='WhatsApp chat order, oldest first. Use chat_position to order notes and intervening messages. Do not sort by download, polling, or transcription completion time.'
+
+def interpretation_context(c, actor, chat):
+    if agent_grant(c,actor).get('managed_connector')!='open-webui' or not scope(c,actor,'read',chat):
+        return {}
+    guide=get(c,GUIDE_KEY,{}).get(chat)
+    return {'owner_interpretation_guide':guide} if guide else {}
+
+@app.route('/admin/connectors/open-webui/interpretation',methods=['GET','PUT'])
+def admin_interpretation():
+    admin()
+    if request.method=='GET':
+        with db() as c:
+            return {'guides':get(c,GUIDE_KEY,{})}
+    v=js()
+    if not isinstance(v,dict) or set(v)!={'chat','instructions'}:
+        abort(400)
+    chat,instructions=v['chat'],v['instructions']
+    if (not isinstance(chat,str) or not 1<=len(chat)<=120 or chat!=chat.strip() or not chat.isprintable()
+            or not isinstance(instructions,str) or len(instructions)>4000
+            or any(not ch.isprintable() and ch not in '\n\r\t' for ch in instructions)):
+        abort(400)
+    with LOCK,db() as c:
+        guides=get(c,GUIDE_KEY,{})
+        if instructions.strip():
+            if chat not in guides and len(guides)>=24: abort(409)
+            guides[chat]=instructions.strip()
+        else:
+            guides.pop(chat,None)
+        put(c,GUIDE_KEY,guides)
+    return {'guides':guides}
+
 @app.get('/v1/items/<ident>')
 def item(ident):
     with db() as c:
         a=agent(c)
         r=c.execute('SELECT * FROM items WHERE id=?',(ident,)).fetchone()
         if not r or not scope(c,a,'read',r['chat']): abort(404)
-        return {k:r[k] for k in ('id','chat','body','kind','transcript','state','created')}|{'audio_available':bool(r['audio'] and scope(c,a,'audio',r['chat'])),'untrusted_content':True}
+        return {k:r[k] for k in ('id','chat','body','kind','transcript','state','created')}|{'audio_available':bool(r['audio'] and scope(c,a,'audio',r['chat'])),'untrusted_content':True}|interpretation_context(c,a,r['chat'])
 
 @app.get('/v1/items/<ident>/audio')
 def audio(ident):
@@ -665,16 +1098,16 @@ def search_chats():
     with db() as c:
         a=agent(c)
         r=c.execute('SELECT scope FROM agents WHERE id=?',(a,)).fetchone()
-        s=json.loads(r['scope'])
-    if 'read' not in s.get('ops',[]): abort(403)
+        s=operation_rule(json.loads(r['scope']),'read')
+    if s['mode']=='off': abort(403)
     if not 1<=len(query)<=120 or not query.isprintable(): abort(400)
-    if s.get('all_chats') is not True:
+    if s['mode']!='all':
         matches=[name for name in s['chats'] if query.casefold() in name.casefold()]
         return {'chats':matches[:limit],'more':len(matches)>limit,'untrusted_content':True}
     out,code=browser_call('catalog',limit,query)
     if code!=200: return out,code
     with db() as c:
-        if agent(c)!=a: abort(403)
+        if agent(c)!=a or operation_rule(agent_grant(c,a),'read')!=s: abort(403)
     return out['value']|{'untrusted_content':True}
 
 @app.get('/v1/chats')
@@ -682,7 +1115,21 @@ def allowed_chats():
     with db() as c:
         a=agent(c)
         r=c.execute('SELECT scope FROM agents WHERE id=?',(a,)).fetchone()
-        return {'mode':'on_demand','agent_id':a,**json.loads(r['scope'])}
+        grant=json.loads(r['scope'])
+        if 'access_rules' not in grant:
+            profile=grant.get('managed_connector','')
+            return {'mode':'on_demand','agent_id':a,**grant,
+                    'approval_required':get(c,'connector_approval_'+profile,True),
+                    'policy_epoch':get(c,'connector_policy_epoch_'+profile,0)}
+        read=operation_rule(grant,'read')
+        return {'mode':'on_demand','agent_id':a,'ops':grant.get('ops',[]),
+                'chats':read['chats'],'all_chats':read['mode']=='all','legacy_chats':grant.get('chats',[]),
+                'connector_write_only':grant.get('connector_write_only') is True,
+                'connector_unified':grant.get('connector_unified') is True,
+                'global_writes':{op:get(c,op,'off') for op in ('send','reply')},
+                'access_rules':grant['access_rules'],
+                'approval_required':get(c,'connector_approval_'+grant.get('managed_connector',''),True),
+                'policy_epoch':get(c,'connector_policy_epoch_'+grant.get('managed_connector',''),0)}
 
 def need_receipt(v):
     if v.get('allow_read_receipt') is not True:
@@ -714,11 +1161,12 @@ def recent_messages():
             c.execute("""INSERT OR IGNORE INTO items(id,chat,source,body,kind,state,created)
                          VALUES(?,?,?,?,?,'available',?)""",(ident,chat,source,body or None,kind,int(time.time())))
             item=c.execute("SELECT id,state FROM items WHERE chat=? AND source=?",(chat,source)).fetchone()
-            out.append({'id':item['id'],'kind':kind,'text':body or None,'state':item['state'],
+            out.append({'id':item['id'],'kind':kind,'text':body or None,'state':item['state'],'chat_position':len(out)+1,
                         'direction':row.get('direction') if row.get('direction') in ('incoming','outgoing') else 'unknown',
                         'untrusted_content':True})
-    return {'chat':chat,'messages':out,'read_receipt_possible':True,
-            'coverage':'Visible recent messages only; oldest first.'}
+        guide=interpretation_context(c,a,chat)
+    return {'chat':chat,'messages':out,'read_receipt_possible':True,'order':'oldest_first',
+            'ordering_rule':CHAT_ORDER,'coverage':'Verified recent history only.'}|guide
 
 def get_media_item(ident, op):
     with db() as c:
@@ -769,7 +1217,8 @@ def transcribe_item(ident):
     a,r=get_media_item(ident,'audio')
     if r['kind']!='voice': abort(415)
     if r['state']=='ready' and r['transcript'] is not None:
-        return {'id':ident,'state':'ready','transcript':r['transcript'],'untrusted_content':True}
+        with db() as c:
+            return {'id':ident,'chat':r['chat'],'state':'ready','transcript':r['transcript'],'untrusted_content':True}|interpretation_context(c,a,r['chat'])
     if r['state']=='transcript_pending': return {'id':ident,'state':'transcript_pending'},202
     need_receipt(v)
     with db() as c:
@@ -788,7 +1237,7 @@ def transcribe_item(ident):
                 latest=c.execute('SELECT state,transcript FROM items WHERE id=?',(ident,)).fetchone()
                 if not latest: abort(404)
                 if latest['state']=='ready' and latest['transcript'] is not None:
-                    return {'id':ident,'state':'ready','transcript':latest['transcript'],'untrusted_content':True}
+                    return {'id':ident,'chat':r['chat'],'state':'ready','transcript':latest['transcript'],'untrusted_content':True}|interpretation_context(c,a,r['chat'])
                 if latest['state']!='transcript_pending':
                     name=uuid.uuid4().hex+dst.suffix
                     dst.replace(P/'audio'/name)
@@ -816,7 +1265,8 @@ def store_voice_reply_ref(chat, source, message_id):
 
 def connector_write_key(c,agent_id):
     row=c.execute('SELECT scope FROM agents WHERE id=?',(agent_id,)).fetchone()
-    return bool(row and json.loads(row['scope']).get('connector_write_only') is True)
+    grant=json.loads(row['scope']) if row else {}
+    return grant.get('connector_write_only') is True or (grant.get('managed_connector')=='chatgpt' and grant.get('connector_unified') is True)
 
 def approval_expired(c,row):
     age=300 if connector_write_key(c,row['agent']) else 3600
@@ -852,7 +1302,16 @@ def verify_review_proof(v, op, idem, key, now):
 def enqueue_connector_draft(op):
     return enqueue_message(op, reviewed=False, draft=True)
 
-def enqueue_message(op, reviewed, draft=False):
+@app.post('/v1/connector-auto/<op>')
+def enqueue_automatic_connector_message(op):
+    return enqueue_message(op, reviewed=False, draft=True, direct_profile='chatgpt')
+
+
+@app.post('/v1/direct/<op>')
+def enqueue_direct_open_webui_message(op):
+    return enqueue_message(op, reviewed=False, draft=True, direct_profile='open-webui')
+
+def enqueue_message(op, reviewed, draft=False, direct_profile=None):
     if op not in ('send','reply'): abort(404)
     v=js()
     body=v.get('text','')
@@ -872,10 +1331,12 @@ def enqueue_message(op, reviewed, draft=False):
     with LOCK,db() as c:
         a=agent(c)
         if (reviewed or draft) and not connector_write_key(c,a): abort(403)
+        if direct_profile and (agent_grant(c,a).get('managed_connector')!=direct_profile or
+                               get(c,'connector_approval_'+direct_profile,True) is not False): abort(403)
         chat=v.get('chat')
         if not isinstance(chat,str) or not scope(c,a,op,chat): abort(403)
         mode=get(c,op,'off')
-        if mode=='off': abort(403)
+        if mode=='off' or direct_profile=='chatgpt' and mode!='auto': abort(403)
         reply=v.get('item_id') if op=='reply' else None
         if op=='reply':
             if not isinstance(reply,str): abort(400)
@@ -889,12 +1350,34 @@ def enqueue_message(op, reviewed, draft=False):
         if old:
             if old['agent']!=a: abort(409)
             if (old['op'],old['chat'],old['body'],old['reply'])!=(op,chat,body,reply): abort(409)
-            return {'id':old['id'],'state':old['state']}
+            profile=agent_grant(c,a).get('managed_connector')
+            return {'id':old['id'],'state':old['state'],**(
+                {'review_url':PHONE_ORIGIN+'/review/'+old['id']} if PHONE_ORIGIN and draft and
+                profile=='open-webui' and old['state']=='pending' and not approval_expired(c,old) else {})}
         if c.execute("SELECT count(*) FROM sends WHERE agent=? AND created>?",(a,int(time.time())-3600)).fetchone()[0]>=12: abort(429)
         ident=uuid.uuid4().hex
-        st='queued' if reviewed or (not draft and mode=='auto' and not connector_write_key(c,a)) else 'pending'
+        grant=agent_grant(c,a)
+        managed=grant.get('managed_connector')
+        # A draft-only request never sends, even when direct sending is enabled.
+        st='queued' if reviewed or direct_profile or (not draft and mode=='auto' and not connector_write_key(c,a)) else 'pending'
         c.execute('INSERT INTO sends VALUES(?,?,?,?,?,?,?,?,?)',(ident,a,chat,op,body,reply,st,idem,int(time.time())))
-        return {'id':ident,'state':st},202
+        return {'id':ident,'state':st,**(
+            {'review_url':PHONE_ORIGIN+'/review/'+ident} if PHONE_ORIGIN and draft and
+            managed=='open-webui' and st=='pending' else {})},202
+
+@app.get('/v1/drafts/by-ref/<draft_ref>')
+def connector_draft_ref_status(draft_ref):
+    if not re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}',draft_ref):
+        abort(404)
+    with db() as c:
+        a=agent(c)
+        if not connector_write_key(c,a):
+            abort(403)
+        row=c.execute('SELECT id FROM sends WHERE idem=? AND agent=?',('walter-draft:'+draft_ref,a)).fetchone()
+        if not row:
+            abort(404)
+        return {'id':row['id']}
+
 
 @app.get('/v1/reviewed/status/<request_id>')
 def reviewed_status(request_id):
@@ -937,8 +1420,11 @@ def dispatch(b):
             if isinstance(b,Browser): b.prepare_action()
             b.send(r['chat'],r['body'],src)
             st='sent'
-        except Exception:
+        except Exception as exc:
             st='unknown'
+            # Fixed codes only; never log the chat, content, quote ID, or exception.
+            stage=exc.stage if isinstance(exc,SendUIError) and exc.stage in SEND_STAGES else 'dispatch'
+            print(f'Walter write {r["id"]} ended unconfirmed: {stage}',flush=True)
             # Never automatically resend an uncertain delivery.
         finally:
             if isinstance(b,Browser):

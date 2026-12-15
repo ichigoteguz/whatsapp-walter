@@ -133,6 +133,111 @@
           }
         }
       }
+    },
+    "/v1/direct/send": {
+      "post": {
+        "operationId": "executeWalterSendNow",
+        "description": "Only when the owner explicitly asks to send this exact message now. Never use to create a draft. The server denies this if the owner still requires approval.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "chat",
+                  "text",
+                  "draft_ref"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "chat": {
+                    "type": "string",
+                    "description": "Exact authorized chat name."
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000,
+                    "description": "Exact final plain text."
+                  },
+                  "draft_ref": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "New UUIDv4 for this draft. Reuse this value and identical fields if the response is uncertain."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Queued for delivery; verify status before saying it sent."
+          },
+          "403": {
+            "description": "Immediate send is not allowed."
+          },
+          "409": {
+            "description": "Conflicting reuse of the same draft reference."
+          }
+        }
+      }
+    },
+    "/v1/direct/reply": {
+      "post": {
+        "operationId": "executeWalterReplyNow",
+        "description": "Only when the owner explicitly asks to send this exact message now. Never use to create a draft. The server denies this if the owner still requires approval.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "chat",
+                  "text",
+                  "draft_ref",
+                  "item_id"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "chat": {
+                    "type": "string",
+                    "description": "Exact authorized chat name."
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000,
+                    "description": "Exact final plain text."
+                  },
+                  "draft_ref": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "New UUIDv4 for this draft. Reuse this value and identical fields if the response is uncertain."
+                  },
+                  "item_id": {
+                    "type": "string",
+                    "description": "Verified item ID from the same chat. Never guess or substitute an unquoted send."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Queued for delivery; verify status before saying it sent."
+          },
+          "403": {
+            "description": "Immediate send is not allowed."
+          },
+          "409": {
+            "description": "Conflicting reuse of the same draft reference."
+          }
+        }
+      }
     }
   }
 }

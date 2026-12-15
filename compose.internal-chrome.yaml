@@ -2,6 +2,9 @@
 # Do not combine with compose.chrome.yaml (external Windows Chrome).
 services:
   bridge:
+    # Chrome stores the hostname in its persistent profile lock.
+    # Keep it stable when Docker recreates this single-owner service.
+    hostname: walter-browser
     build:
       args:
         INSTALL_CHROME: "1"

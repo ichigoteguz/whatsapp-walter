@@ -13,9 +13,10 @@ RUN if [ "$INSTALL_CHROME" = "1" ]; then \
       printf '%s\n' '{"DefaultNotificationsSetting":2,"DefaultPopupsSetting":2}' > /etc/opt/chrome/policies/managed/walter-windowless.json && \
       rm -f /tmp/google-chrome.deb && rm -rf /var/lib/apt/lists/*; \
     fi
-COPY bridge.py browser.py host_browser.py voice_pilot.py admin.html admin.js walter-icon.png API.md test_bridge.py ./
+COPY bridge.py browser.py host_browser.py voice_pilot.py admin.html admin.js review.html review.js walter-icon.png API.md test_bridge.py test_dashboard.py unify_chatgpt.py test_unified.py ./
 COPY docs/art/Walter-mascot-character-sheet.png ./walter-signin.png
+COPY --chown=pwuser:pwuser plugin-relay/worker/ /app/walter-relay/worker/
 USER pwuser
-RUN python -m unittest -v test_bridge
+RUN python -m unittest -q test_bridge test_unified && python test_dashboard.py
 EXPOSE 8790
 CMD ["xvfb-run","-a","python","bridge.py"]

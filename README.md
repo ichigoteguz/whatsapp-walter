@@ -8,6 +8,10 @@ Walter connects an AI to **your own WhatsApp Web session**. Ask for recent texts
 
 ![Walter, with his voice note on a tray](walter-icon.png)
 
+[![Walter overview with fictional data](docs/screenshots/overview.png)](docs/dashboard.md)
+
+[See all eight dashboard screenshots](docs/dashboard.md), including the sign-in tray, recent-chat picker, Outbox, and phone layout.
+
 ## Choose how to set it up
 
 - **Install it yourself:** Follow the steps below. Start with text; you don’t need transcription software or a ChatGPT connector to get Walter running.
@@ -33,11 +37,13 @@ Copy this into your AI assistant:
 ./scripts/start-walter.ps1
 ```
 
-**Intel/AMD Linux, or Windows without PowerShell 7:** Run this instead. It uses Chrome inside Docker, so no browser window needs to stay open:
+**x86-64 Linux, or Windows without PowerShell 7:** Run this instead. It uses Chrome inside Docker, so no browser window needs to stay open:
 
 ```sh
 docker compose -f compose.yaml -f compose.internal-chrome.yaml up -d --build bridge
 ```
+
+**Intel Mac:** Docker Desktop can try the same x86-64 Compose command above. WhatsApp linking on Intel Mac has not been verified here.
 
 **Apple Silicon and other ARM hosts:** The bundled Google Chrome option is x86-64 only. If Docker supports the base image on your platform, you can try Walter’s built-in Playwright browser with `docker compose up -d --build bridge`. A successful build does not guarantee WhatsApp linking on your platform. Keep using the same startup option for later commands and upgrades.
 
@@ -61,6 +67,7 @@ The first build can take a few minutes. When it finishes, open [the Walter dashb
 | --- | --- |
 | **An AI with command or HTTP access to your computer** | Issue a **Read messages and transcripts** key for one named test chat under **Agent keys** in Walter. Use the [agent usage guide](docs/agent-usage.md). Keep the key in the client’s secret storage, not in a prompt. |
 | **ChatGPT with Walter as a selectable app** | Follow the [private ChatGPT connector guide](docs/chatgpt.md) and [relay setup](plugin-relay/README.md). This is a separate setup, not included in the Docker quick start. Running ChatGPT on the same PC does not give normal ChatGPT chats access to localhost. |
+| **Open WebUI** | Use the [Open WebUI guide](docs/open-webui.md). It can use Walter over a private connection; no separate WhatsApp sign-in is needed. |
 | **Another developer tool or client** | Use the [HTTP API reference](API.md) and [read-only OpenAPI schema](docs/walter-openapi.json) over a private route. |
 
 For your first check, ask for **connection status only**; that doesn’t open a chat. Opening a real conversation can mark it read, so approve a read test only when you're ready.
@@ -75,15 +82,11 @@ Walter doesn’t install a speech model. To transcribe voice notes, it needs an 
 
 Text-only imports in the configured ChatGPT connector can fetch the latest 1–50 text messages, with original sent times when available. These limits are for the connector, not the direct API.
 
-## Send and reply from ChatGPT (optional)
+## Send and reply (optional)
 
-Configure the [private relay and worker](plugin-relay/README.md#optional-chatgpt-send-and-reply-drafts) before enabling writes. In the Walter dashboard, enable the desired operation under **Settings → Sending** and issue a dedicated **ChatGPT write key**. **Send** starts a new message; **Reply** quotes a verified message in the same chat. They’re separate grants for explicitly named chats. **All chats** is a read scope, not permission to write. Keep the keys on your host, not in ChatGPT or Git.
+Under **Settings**, allow the operation, then use **Connections** to grant it to your chosen connector and chat scope. **Send** starts a new message; **Reply** quotes a verified message in the same chat. Start with **Approve each** and your own test chat. Availability depends on the connector and its configuration.
 
-1. Ask for a draft in a plain-text code block and edit it in ChatGPT. Ask for transcription separately if you need the voice note’s contents.
-2. Ask Walter to prepare the final text for approval. For a quoted reply, it can look up the voice note’s message reference without fetching the audio.
-3. If private review links are enabled, review the recipient and exact text on the read-only review page, then approve. Otherwise, use Walter’s local **Outbox**. If the spacing or wording is wrong, return to ChatGPT and request a replacement before approving. Walter does not reformat approved text.
-4. Check the existing request’s status. Approval is not proof the message was sent. If Walter reports an unknown outcome, check WhatsApp before retrying. Walter never automatically resends an uncertain message.
-
+See [ChatGPT setup and copy-ready prompts](docs/chatgpt.md), [Open WebUI setup](docs/open-webui.md), and [what permissions actually allow](docs/dashboard.md#how-connector-permissions-combine). A draft is not sent just because it was approved; check for **Sent confirmed** and never blindly retry an uncertain send.
 
 ## Troubleshooting and upgrades
 

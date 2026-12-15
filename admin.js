@@ -140,6 +140,32 @@ async function loadChatOptions(limit){
 }
 el('moreChats').onclick=()=>loadChatOptions(chatLimit?Math.min(100,chatLimit+10):5);
 el('agentChats').addEventListener('input',renderChatOptions);
+async function loadConnector(init=false) {
+  const c=await api('/admin/chatgpt-access');
+  if(el('app').hidden)return;
+  el('connectorForm').hidden=true; // Managed by the per-operation panel.
+  const active=Object.entries({Send:c.send,Reply:c.reply}).filter(([,value])=>['approve','auto'].includes(value)).map(([op,value])=>op+' ('+(c[op.toLowerCase()+'_all_chats']?'All chats':(c[op.toLowerCase()+'_chats']||[]).join(', '))+'): '+(value==='auto'?'allowed when explicitly requested':'approval required'));
+  el('connectorWrites').textContent=active.length?active.join(' Â· '):'No enabled write scopes for ChatGPT';
+  el('connectorScope').textContent=c.all_chats?'All chats':c.chats.length?c.chats.join(', '):
+      c.mode==='scoped'?'No chats allowed':c.mode==='key_unavailable'?'Connector key unavailable':'No local connector reported';
+  if(init){
+    el('connectorAll').checked=c.all_chats;
+    el('connectorChats').value=c.chats.join('\n');
+    el('connectorChats').disabled=c.all_chats;
+    el('connectorStatus').textContent=c.mode==='pilot'?'Fixed pilot chat. The hosted connector and local worker must be migrated before this can be edited here.':
+      c.mode==='key_unavailable'?'Restore a dedicated Read messages + Audio key in the local worker.':'';
+  }
+}
+el('connectorAll').onchange=()=>{el('connectorChats').disabled=el('connectorAll').checked};
+el('connectorSave').onclick=action(async()=>{
+  const all_chats=el('connectorAll').checked;
+  const chats=all_chats?[]:el('connectorChats').value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+  if(all_chats&&!confirm('Allow ChatGPT to read and transcribe any WhatsApp chat on request?'))return;
+  await api('/admin/chatgpt-access','PUT',{chats,all_chats});
+  await loadConnector(true);
+  el('connectorStatus').textContent='ChatGPT chat access updated.';
+});
+const connectorOps={read:'Read messages',audio:'Transcribe audio',media:'Retrieve photos or video',send:'Send new messages',reply:'Reply to a message'};
 const newCatalog=()=>({names:[],limit:0,more:true,busy:false,error:false});
 let connectorCatalog=newCatalog(), connectorPickers=[];
 const drawConnectorPickers=()=>connectorPickers.forEach(draw=>draw());
@@ -192,34 +218,116 @@ function mountConnectorPicker(drawer,chats,drawers){
     if(drawer.open&&!drawer.hidden&&!connectorCatalog.limit&&!connectorCatalog.error)loadConnectorChats();
   });
 }
-mountConnectorPicker(el('connectorRecent'),el('connectorChats'),connectorPickers);
-async function loadConnector(init=false) {
-  const c=await api('/admin/chatgpt-access');
-  if(el('app').hidden)return;
-  el('connectorForm').hidden=c.mode!=='scoped';
-  setText('summary-chatgpt',c.all_chats?'Read and transcribe · All chats':c.chats.length?'Read and transcribe · '+c.chats.length+' selected chat(s)':'No chats allowed');
-  const active=Object.entries({Send:c.send,Reply:c.reply}).filter(([,value])=>value==='approve').map(([op])=>op+' ('+(c[op.toLowerCase()+'_chats']||[]).join(', ')+')');
-  el('connectorWrites').textContent=active.length?active.join(' and ')+' require approval in the Walter Outbox':'Not available through ChatGPT';
-  el('connectorScope').textContent=c.all_chats?'All chats':c.chats.length?c.chats.join(', '):
-      c.mode==='scoped'?'No chats allowed':c.mode==='key_unavailable'?'Connector key unavailable':'No local connector reported';
-  if(init){
-    el('connectorAll').checked=c.all_chats;
-    el('connectorChats').value=c.chats.join('\n');
-    el('connectorChats').disabled=c.all_chats;
-    el('connectorRecent').hidden=c.all_chats;drawConnectorPickers();
-    el('connectorStatus').textContent=c.mode==='pilot'?'Fixed pilot chat. The hosted connector and local worker must be migrated before this can be edited here.':
-      c.mode==='key_unavailable'?'Restore a dedicated Read messages + Audio key in the local worker.':'';
-  }
+async function connectorPolicies(){
+  const drawers=[];
+  const root=el('connectorPolicyPanels');
+  const panels=await Promise.all(['chatgpt','open-webui'].map(async name=>{
+    const route='/admin/connectors/'+name+'/policy';
+    const p=await api(route);
+    if(el('app').hidden)return document.createElement('fieldset');
+    summaryOf(name,p);
+    const part=document.createElement('fieldset');part.className='panel';part.dataset.connector=name;part.hidden=name!==activeConnection;
+    const legend=document.createElement('legend'); legend.textContent=name==='chatgpt'?'ChatGPT':'Open WebUI'; part.append(legend);
+    const note=document.createElement('p'); note.setAttribute('role','status');
+    const mounts={}, effective={};
+    if(!p.ready){
+      note.textContent=name==='chatgpt'?'The linked worker has not reported its credentials.':'No managed connector key yet. Existing read-only connections are unchanged.';
+      part.append(note);
+      if(name==='open-webui')part.append(button('Create Open WebUI connector key',async()=>{
+        const value=await api('/admin/connectors/open-webui/key','POST',{});
+        clearIssued();
+        el('issued').textContent=value.token; el('copyKey').hidden=false;
+        issueStatus('Paste this one-time key into the private Open WebUI connector. All permissions start off.');
+        keyExpiry=setTimeout(clearIssued,300000);
+        await connectorPolicies(); await agents();
+        dialogKey();
+      }));
+      return part;
+    }
+    for(const [op,label] of Object.entries(connectorOps)){
+      const row=node('div',undefined,'policy-row');row.append(node('strong',label));
+      const current=p.rules[op];
+      if(!current){row.append(node('span','Unavailable on this connector','effective'));part.append(row);continue}
+      const mode=node('select');mode.setAttribute('aria-label',label+' chat scope');
+      for(const [value,text] of [['off','Off'],['selected','Selected chats'],['all','All chats']]) mode.append(new Option(text,value));
+      mode.value=current.mode;
+      const chats=node('textarea');chats.rows=2;chats.maxLength=12100;
+      chats.setAttribute('aria-label',label+' selected chat names');chats.placeholder='One exact chat name per line';chats.value=current.chats.join('\n');
+      const drawer=node('details',undefined,'policy-editor');drawer.hidden=mode.value!=='selected';
+      drawer.append(node('summary','Choose chats'),chats);
+      mountConnectorPicker(drawer,chats,drawers);
+      const result=node('span',effectivePolicy(op,current,p.approval_required,p,p.rules.read),'effective');effective[op]=result;
+      mode.onchange=()=>{drawer.hidden=mode.value!=='selected';if(!drawer.hidden)drawer.open=true};
+      row.append(mode,result,drawer);part.append(row);mounts[op]={mode,chats};
+    }
+    if(name==='open-webui'){
+      const advanced=node('details',undefined,'advanced');advanced.append(node('summary','Advanced: in-chat approval key'));part.append(advanced);
+      advanced.append(button('Issue or rotate the in-chat approval key',async()=>{
+        if(!confirm('Issue a server-only approval credential? This replaces any previous in-chat approval key.'))return;
+        const v=await api('/admin/connectors/open-webui/native-approval-key','POST',{});
+        clearIssued();el('issued').textContent=v.token;el('copyKey').hidden=false;
+        issueStatus('Save this in the private Open WebUI confirmation Tool, not in chat or an OpenAPI header.');
+        keyExpiry=setTimeout(clearIssued,300000);
+        dialogKey();
+      }),button('Revoke in-chat approval key',async()=>{
+        if(!confirm('Revoke the in-chat approval credential? Read and draft permissions stay the same.'))return;
+        await api('/admin/connectors/open-webui/native-approval-key','DELETE');note.textContent='Revoked.';
+      }));
+    }
+    if(name==='open-webui'&&p.remote_review_configured){
+      if(p.remote_review_enrolled){
+        part.append(button('Revoke phone review passkey',async()=>{
+          if(!confirm('Revoke only the remote review passkey? Your local dashboard passkey stays active.'))return;
+          await api('/admin/connectors/open-webui/phone-enrollment','DELETE');await connectorPolicies();
+        }));
+      }else{
+        part.append(button('Set up phone approval',async()=>{
+          const v=await api('/admin/connectors/open-webui/phone-enrollment','POST',{});
+          note.replaceChildren(document.createTextNode('Open '+v.url+' on your VPN-connected phone. Enter this one-time code and create its review passkey: '),
+            Object.assign(document.createElement('code'),{textContent:v.code}));
+          setTimeout(()=>{note.textContent='Enrollment code expired.'},v.expires_in*1000);
+        }));
+      }
+    }
+    const appr=document.createElement('label'), check=document.createElement('input');
+    check.type='checkbox'; check.checked=p.approval_configurable?p.approval_required:p.approval_effective===true; check.disabled=!p.approval_configurable;
+    appr.append(check,document.createTextNode(' Require owner approval for sends and replies'));part.append(appr);
+    if(!p.approval_configurable)note.textContent='Approval is enforced until Walter can verify the relay policy.';
+    else if(p.approval_required_globally?.length)note.textContent='Global settings require approval for: '+p.approval_required_globally.map(op=>op==='send'?'Send':'Reply').join(', ')+'.';
+    const bottom=node('div',undefined,'between policy-bottom');
+    const statusLine=node('p','No unsaved changes','help');
+    const current=(x)=>({mode:x.mode.value,chats:x.mode.value==='selected'?x.chats.value.split(/\r?\n/).map(n=>n.trim()).filter(Boolean):[]});
+    const snapshot=()=>JSON.stringify([Object.values(mounts).map(current),check.checked]);
+    const original=snapshot();
+    const chosenApproval=()=>check.disabled?p.approval_required:check.checked;
+    const dirty=()=>snapshot()!==original;
+    policySnapshots[name]={dirty};
+    const renderEffective=()=>{
+      statusLine.textContent=dirty()?'Unsaved changes · previewing effective access':'No unsaved changes';
+      for(const [op,x] of Object.entries(mounts))effective[op].textContent=effectivePolicy(op,current(x),check.checked,p,mounts.read?current(mounts.read):p.rules.read);
+    };
+    part.addEventListener('input',renderEffective);
+    const saveButton=button('Save '+legend.textContent+' permissions',async()=>{
+      const rules={};
+      for(const [op,x] of Object.entries(mounts)){
+        rules[op]=current(x);
+        if(rules[op].mode==='selected'&&!rules[op].chats.length){note.textContent='Enter a chat name or choose Off.';x.chats.closest('details').open=true;x.chats.focus();return}
+      }
+      const broad=Object.entries(rules).some(([op,rule])=>rule.mode==='all'&&p.rules[op].mode!=='all');
+      const automatic=!chosenApproval()&&((p.approval_required)||['send','reply'].some(op=>JSON.stringify(rules[op])!==JSON.stringify(p.rules[op])));
+      if((broad||automatic)&&!confirm(automatic?'Allow this connector to send or reply without asking in the chat scopes shown?':'Allow access to every WhatsApp chat for the selected actions?'))return;
+      try {
+        await api(route,'PUT',{rules,approval_required:chosenApproval()});
+      } catch(e){note.textContent=e.message;return}
+      await Promise.allSettled([loadConnector(false),agents(),outbox()]);
+      await connectorPolicies();
+      setText('connectorPolicyFeedback',legend.textContent+' permissions saved.');
+    });
+    saveButton.className='primary';bottom.append(statusLine,saveButton);part.append(bottom,note);
+    return part;
+  }));
+  if(!el('app').hidden){connectorPickers=drawers;root.replaceChildren(...panels);drawConnectorPickers()}
 }
-el('connectorAll').onchange=()=>{el('connectorRecent').hidden=el('connectorChats').disabled=el('connectorAll').checked;if(el('connectorRecent').hidden)el('connectorRecent').open=false};
-el('connectorSave').onclick=action(async()=>{
-  const all_chats=el('connectorAll').checked;
-  const chats=all_chats?[]:el('connectorChats').value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
-  if(all_chats&&!confirm('Allow ChatGPT to read and transcribe any WhatsApp chat on request?'))return;
-  await api('/admin/chatgpt-access','PUT',{chats,all_chats});
-  await loadConnector(true);
-  el('connectorStatus').textContent='ChatGPT chat access updated.';
-});
 async function agents() {
   const target=el('agents'); target.replaceChildren();
   for(const a of await api('/admin/agents')) {
@@ -238,22 +346,57 @@ async function outbox(append=false,quiet=false) {
   if(!quiet)setText('outboxStatus','');
   renderOutbox();
 }
+let interpretationGuides=Object.create(null);
+const interpretationRoute='/admin/connectors/open-webui/interpretation';
+function renderInterpretation(guides,selected=''){
+  interpretationGuides=Object.assign(Object.create(null),guides);
+  const select=el('interpretationKnown'); select.replaceChildren(new Option('New guide',''));
+  for(const chat of Object.keys(interpretationGuides).sort())select.add(new Option(chat,chat));
+  select.value=selected; el('interpretationChat').value=selected;
+  el('interpretationText').value=interpretationGuides[selected]||'';rememberGuide();
+}
+el('interpretationKnown').onchange=()=>{
+  const selected=el('interpretationKnown').value;
+  if(guideSnapshot!==guideValue()&&!confirm('Discard the unsaved changes to this guide?')){
+    el('interpretationKnown').value=JSON.parse(guideSnapshot)[0]||'';return;
+  }
+  el('interpretationChat').value=selected;
+  el('interpretationText').value=interpretationGuides[selected]||'';
+  el('interpretationStatus').textContent='';rememberGuide();
+};
+el('interpretationSave').onclick=action(async()=>{
+  const chat=el('interpretationChat').value.trim(), instructions=el('interpretationText').value.trim();
+  if(!chat||!instructions){setText('interpretationStatus','Enter the exact chat name and a guide.');el(chat?'interpretationText':'interpretationChat').focus();return}
+  let data;try{data=await api(interpretationRoute,'PUT',{chat,instructions})}catch(e){setText('interpretationStatus',e.message);return}
+  renderInterpretation(data.guides,chat);
+  el('interpretationStatus').textContent='Private guide saved.';
+});
+el('interpretationRemove').onclick=action(async()=>{
+  const chat=el('interpretationKnown').value;
+  if(!chat||!confirm('Remove the selected interpretation guide?'))return;
+  const data=await api(interpretationRoute,'PUT',{chat,instructions:''});
+  renderInterpretation(data.guides);
+  el('interpretationStatus').textContent='Private guide removed.';
+});
 function locked() {
+  connectorCatalog=newCatalog();connectorPickers=[];setText('connectorPolicyFeedback','');
+  renderInterpretation({}); el('interpretationStatus').textContent='';
   clearPair(); el('linkStatus').textContent=''; clearIssued(); issueStatus(''); el('agentChats').value=''; el('allChats').checked=false; el('connectorWriteKey').checked=false;
   for(const id of ['connectorScope','connectorWrites','connectorStatus'])el(id).textContent='';
   el('connectorChats').value=''; el('connectorAll').checked=false; el('connectorForm').hidden=true;
-  connectorCatalog=newCatalog();el('connectorRecent').open=false;drawConnectorPickers();
   chatNames=[]; chatLimit=5; renderChatOptions(); el('moreChats').hidden=true; el('chatLoadStatus').textContent='';
   for(const id of dashFields) el(id).textContent='';
   el('app').hidden=true; el('login').hidden=false; el('logout').hidden=true;document.body.classList.remove('signed-in');resetPresentation();
-  for(const id of ['agents','sends','issued']) el(id).replaceChildren();
+  for(const id of ['agents','sends','issued','connectorPolicyPanels']) el(id).replaceChildren();
   for(const id of ['chat','asr','label']) el(id).value='';
 }
 async function restore() {
   await refresh(true);
   el('app').hidden=false; el('login').hidden=true; el('logout').hidden=false;document.body.classList.add('signed-in');
-  renderRoute(false);refreshDashboard();
+  rememberGuide();renderRoute(false);refreshDashboard();
   await loadConnector(true).catch(()=>{});
+  await connectorPolicies().catch(()=>{});
+  await api(interpretationRoute).then(v=>renderInterpretation(v.guides)).catch(()=>{});
   await Promise.allSettled([agents(),outbox()]);
 }
 let enrolled=false;
@@ -325,7 +468,7 @@ el('save').onclick=action(async()=>{
     ...(!el('messageTimezone').disabled?{message_timezone:el('messageTimezone').value.trim()}:{})});
   await refresh(true);
   setText('settingsStatus','Settings saved.');
-
+  if(!Object.values(policySnapshots).some(p=>p.dirty()))await connectorPolicies().catch(()=>{});
   }catch(e){setText('settingsStatus',e.message)}
 });
 el('issue').onclick=async()=>{
@@ -370,16 +513,23 @@ el('outbox').onclick=action(()=>outbox());
 
 
 /* Dashboard navigation and presentation. Admin APIs retain enforcement. */
-const views=['overview','outbox','connections','keys','settings'];
-const connectionViews=['whatsapp','chatgpt'];
+const views=['overview','outbox','connections','keys','instructions','settings'];
+const connectionViews=['whatsapp','chatgpt','open-webui'];
 let activeView='', activeConnection='', lastRoute='', globalSend='off',globalReply='off';
-let policySnapshots={}, settingSnapshot='';
+let policySnapshots={}, settingSnapshot='',guideSnapshot='';
 const setText=(id,value)=>{if(el(id).textContent!==value)el(id).textContent=value};
 const navRoute=()=>{const [v,c]=location.hash.slice(1).split('/');return [views.includes(v)?v:'overview',connectionViews.includes(c)?c:'whatsapp']};
 const settingIds=['chat','asr','messageTimezone','audioHours','itemDays','send','reply'];
 const settingsValue=()=>JSON.stringify(settingIds.map(id=>el(id).value));
+const guideValue=()=>JSON.stringify(['interpretationChat','interpretationText'].map(id=>el(id).value));
+const rememberGuide=()=>{guideSnapshot=guideValue();guideMeta()};
+function guideMeta(){
+  setText('guideCount',el('interpretationText').value.length+' / 4,000 characters'+(guideSnapshot!==guideValue()?' · Unsaved changes':''));
+  el('interpretationRemove').disabled=!el('interpretationKnown').value;
+}
 function isDirty(){
   if(activeView==='settings')return !!settingSnapshot&&settingSnapshot!==settingsValue();
+  if(activeView==='instructions')return guideSnapshot!==guideValue();
   if(activeView==='connections'&&activeConnection!=='whatsapp')return policySnapshots[activeConnection]?.dirty();
   if(activeView==='keys')return el('keyForm').open&&(!!el('label').value||!!el('agentChats').value||el('allChats').checked||el('connectorWriteKey').checked||
     [...document.querySelectorAll('[name=ops]')].some(x=>x.checked!==(x.value==='read')));
@@ -417,6 +567,11 @@ el('mobileMenu').onclick=()=>{
 };
 el('workspaceNav').addEventListener('keydown',e=>{if(e.key==='Escape'&&el('workspaceNav').classList.contains('menu-open')){dismissMenu();el('mobileMenu').focus()}});
 document.querySelector('.skip').addEventListener('click',e=>{e.preventDefault();el('view-'+(activeView||'overview')).focus()});
+el('newGuide').onclick=()=>{
+  const sel=el('interpretationKnown'),previous=sel.value;sel.value='';
+  sel.onchange();if(!sel.value)el('interpretationChat').focus();
+};
+for(const id of ['interpretationChat','interpretationText'])el(id).addEventListener('input',guideMeta);
 for(const id of settingIds)el(id).addEventListener('input',()=>setText('settingsStatus',settingsValue()===settingSnapshot?'No unsaved changes.':'Unsaved changes.'));
 let chatLimitLoaded=false;
 el('keyForm').addEventListener('toggle',()=>{if(el('keyForm').open&&!chatLimitLoaded)loadChatOptions(5)});
@@ -425,6 +580,28 @@ function dialogKey(){
 }
 el('keyDialogClose').onclick=()=>el('keyDialog').close();
 el('keyDialog').addEventListener('close',clearIssued);
+function summaryOf(name,p){
+  if(!p.ready){setText('summary-'+name,'Not configured');return}
+  const labels={read:'Read',audio:'Transcribe',media:'Retrieve media',send:'Send',reply:'Reply'};
+  const ops=Object.entries(p.rules).filter(([op,r])=>r.mode!=='off'&&!(p.actions_off_globally||[]).includes(op));
+  const scopes=new Set(ops.map(([,r])=>r.mode));
+  setText('summary-'+name,ops.length?ops.map(([op])=>labels[op]).join(', ')+' · '+(scopes.size===2?'Mixed chat scopes':scopes.has('all')?'All chats':'Selected chats'):'No active permissions');
+}
+function effectivePolicy(op,rule,check,p,read){
+  if(!rule)return 'Unavailable on this connector';
+  if(['send','reply'].includes(op)&&(p.actions_off_globally||[]).includes(op))return 'Blocked by global '+(op==='send'?'Send':'Reply')+' setting';
+  if(rule.mode==='off')return 'No access';
+  if(['audio','media'].includes(op)){
+    if(!read||read.mode==='off')return 'Blocked by Read messages setting';
+    if(read.mode==='selected'){
+      const allowed=rule.mode==='all'?read.chats:rule.chats.filter(chat=>read.chats.includes(chat));
+      return allowed.length?allowed.join(', ')+' · Read scope also applies':'No chats overlap with Read messages';
+    }
+  }
+  const scope=rule.mode==='all'?'All chats, including new chats':rule.chats.join(', ')||'No chats selected';
+  const pref=op==='send'?globalSend:globalReply;
+  return scope+(['send','reply'].includes(op)&&pref!=='off'&&(check||pref==='approve'||p.approval_required_globally?.includes(op)||!p.approval_configurable)?' · Approval required':'');
+}
 const recordState={
   pending:['Awaiting approval','attention','warn'],queued:['Queued','attention','neutral'],
   dispatching:['Sending','attention','neutral'],sent:['Sent confirmed','history','green'],
@@ -513,7 +690,7 @@ for(const id of ['outboxFilter','outboxSource'])el(id).onchange=renderOutbox;
 el('outboxMore').onclick=action(()=>outbox(true));
 el('overviewRefresh').onclick=action(async()=>{
   await refreshDashboard();await loadConnector(false).catch(()=>{});
-
+  if(!Object.values(policySnapshots).some(p=>p.dirty()))await connectorPolicies().catch(()=>{});
   await outbox();
 });
 

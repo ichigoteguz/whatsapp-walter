@@ -23,6 +23,16 @@ FILE_LIMIT = 25*1024*1024
 class UIError(RuntimeError):
     pass
 
+SEND_STAGES = frozenset({
+    'select_chat', 'composer_check', 'reply_target', 'reply_menu', 'quote_preview',
+    'prepare_text', 'send_pressed', 'verify_delivery',
+})
+
+class SendUIError(UIError):
+    def __init__(self, stage, message):
+        super().__init__(message)
+        self.stage = stage
+
 class Browser:
     def __init__(self, data, *, profile=None, chrome=False, container_channel=None):
         self.data = data
@@ -642,7 +652,14 @@ class Browser:
           const rows = [...root.querySelectorAll('[data-id]')].filter(e =>
               !e.parentElement.closest('[data-id]') &&
               /^[A-Za-z0-9_@.:+\-]{1,300}$/.test(e.getAttribute('data-id') || ''));
-          return rows.map(r=>{
+          // The WhatsApp DOM can be newest-first while flex reverses its
+          // visual order. Use the verified top-to-bottom chat geometry when
+          // all rows have distinct rendered positions; otherwise keep DOM order.
+          const positioned=rows.map(el=>({el,y:el.getBoundingClientRect().top}));
+          const ordered=rows.every(el=>visible(el) && el.getBoundingClientRect().height>0) &&
+            new Set(positioned.map(x=>x.y)).size===rows.length ?
+            positioned.sort((a,b)=>a.y-b.y).map(x=>x.el) : rows;
+          return ordered.map(r=>{
             const id = r.getAttribute('data-id');
             const own = id.startsWith('true_') || !!r.closest('.message-out') || !!r.querySelector('.message-out');
             const incoming = id.startsWith('false_') || !!r.closest('.message-in') || !!r.querySelector('.message-in');
@@ -1211,40 +1228,141 @@ class Browser:
         return result
 
     def send(self,name,body,reply_id):
-        self.select_chat(name)
-        self.require_chat(name)
-        editor=self.page.locator('#main footer [contenteditable="true"]')
-        if editor.count()!=1 or editor.inner_text().strip():
-            raise UIError('Composer unavailable or contains a draft')
-        if reply_id:
-            row=self.message(reply_id)
-            visible_menu=self.page.get_by_role('menu').filter(visible=True)
-            if visible_menu.count()!=0:
-                raise UIError('Existing menu prevents a verified reply')
-            self.open_download_menu(row)
-            reply=visible_menu.get_by_text('Reply',exact=True).filter(visible=True)
+        stage = 'select_chat'
+
+        def mark(value):
+            nonlocal stage
+            stage = value
+
+        try:
+            self._send(name,body,reply_id,mark)
+        except Exception as exc:
+            detail = str(exc) if isinstance(exc, UIError) else 'WhatsApp send could not be verified'
+            raise SendUIError(stage,detail) from exc
+
+    def open_reply_preview(self,name,reply_id,mark,observe=None):
+        mark('reply_target')
+        row=self.message(reply_id)
+        mark('reply_menu')
+        visible_menu=self.page.get_by_role('menu').filter(visible=True)
+        if visible_menu.count()!=0:
+            raise UIError('Existing menu prevents a verified reply')
+        if observe is not None:
+            observe['trigger_attempted']=True
+        self.open_download_menu(row)
+        reply=visible_menu.get_by_text('Reply',exact=True).filter(visible=True)
+        try:
             reply.wait_for(state='visible',timeout=2500)
             if reply.count()!=1:
                 raise UIError('Could not verify one reply menu action')
             if visible_menu.count()!=1:
-                # Some WhatsApp builds expose nested semantic menus for a single bubble.
+                # WhatsApp may expose two menu containers for one bubble menu.
+                # In that case require one actual Reply menuitem, never a label
+                # elsewhere on the page or a guess among multiple controls.
                 action=visible_menu.get_by_role('menuitem',name='Reply',exact=True).filter(visible=True)
                 if action.count()!=1 or self.page.get_by_role('menuitem',name='Reply',exact=True).filter(visible=True).count()!=1:
                     raise UIError('Could not verify one reply menu action')
                 reply=action
-            self.require_chat(name)
+        finally:
+            if observe is not None:
+                observe['semantic_menu_count']=visible_menu.count()
+                observe['semantic_reply_count']=reply.count()
+                dropdown=self.page.locator('[data-testid*="dropdown" i]').filter(visible=True)
+                observe['dropdown_reply_count']=dropdown.get_by_text('Reply',exact=True).filter(visible=True).count()
+                observe['reply_menuitem_count']=self.page.get_by_role('menuitem',name='Reply',exact=True).filter(visible=True).count()
+        self.require_chat(name)
+        mark('quote_preview')
+        if observe is not None:
+            observe['reply_click_started']=True
+        try:
             reply.click(timeout=1600)
-            footer=self.page.locator('#main footer')
-            legacy=footer.get_by_role('button',name=re.compile(r'^Cancel reply$',re.I))
-            quote=footer.filter(has=self.page.locator('[data-testid="quoted-message"]').filter(visible=True))
-            modern=quote.get_by_role('button',name='Cancel',exact=True)
-            preview=legacy.or_(modern).filter(visible=True)
+            if observe is not None:
+                observe['reply_click_returned']=True
+            preview=self.reply_cancel_button()
             preview.wait_for(state='visible',timeout=2500)
-            if preview.count()!=1:
-                raise UIError('Quoted reply preview is not confirmed')
+        finally:
+            if observe is not None:
+                observe['quote_controls']=self.quote_control_diagnostic()
+        if preview.count()!=1:
+            raise UIError('Quoted reply preview is not confirmed')
+        return preview
+
+    def quote_control_diagnostic(self):
+        try:
+            return self.page.locator('#main').evaluate(r'''root=>{
+              const e=root.querySelector('footer [contenteditable="true"]');
+              const f=root.querySelector('footer');
+              const all=[...root.querySelectorAll('[data-testid],[data-icon],[aria-label],[title]')];
+              const isVisible=n=>n.getClientRects().length && getComputedStyle(n).visibility==='visible';
+              const small=/^[a-z0-9_-]{1,45}$/i;
+              const keys=/reply|quot|cancel|close|^x$|^x-alt$/i;
+              return {menu_items:[...root.querySelectorAll('[role="menuitem"]')].filter(isVisible).length,
+                footer:!!f, editor:!!e, controls:all.filter(n=>isVisible(n) && !n.closest('[data-id]') &&
+                  ((f && f.contains(n)) || n.matches('[data-testid*="reply" i],[data-testid*="quot" i]')))
+                  .map(n=>({in_footer:!!f?.contains(n),role:n.getAttribute('role') ==='button' || n.tagName==='BUTTON',
+                    testid:[n.getAttribute('data-testid')].filter(x=>x&&small.test(x)&&keys.test(x))[0]||null,
+                    icon:[n.getAttribute('data-icon')].filter(x=>x&&small.test(x)&&keys.test(x))[0]||null,
+                    label:[n.getAttribute('aria-label'),n.getAttribute('title')].find(x=>x&&/^(?:cancel|close)(?: (?:reply|quote))?$/i.test(x))||null}))
+                  .filter(x=>x.testid||x.icon||x.label).slice(0,20)};
+            }''',timeout=1200)
+        except Exception:
+            return {'unavailable':True}
+
+    def reply_cancel_button(self):
+        footer=self.page.locator('#main footer')
+        legacy=footer.get_by_role('button',name=re.compile(r'^Cancel reply$',re.I))
+        # Current WhatsApp labels the button only "Cancel". Treat that as
+        # quote-specific only when the same footer visibly contains a quote.
+        quote=footer.filter(has=self.page.locator('[data-testid="quoted-message"]').filter(visible=True))
+        modern=quote.get_by_role('button',name='Cancel',exact=True)
+        return legacy.or_(modern).filter(visible=True)
+
+    def probe_reply_preview(self,name,reply_id):
+        # Local maintenance only. Never type, enqueue, or send anything.
+        result={'stage':'select_chat','preview':False,'cancelled':False}
+        own_preview_attempt=False
+        def mark(stage):
+            nonlocal own_preview_attempt
+            result['stage']=stage
+            own_preview_attempt=stage=='quote_preview'
+        try:
+            self.select_chat(name)
+            self.require_chat(name)
+            mark('composer_check')
+            editor=self.page.locator('#main footer [contenteditable="true"]')
+            if editor.count()!=1 or editor.inner_text(timeout=1200).strip() or self.reply_cancel_button().count():
+                return result
+            self.open_reply_preview(name,reply_id,mark,result)
+            result['preview']=True
+        except Exception:
+            # Only safe stage names and counts leave the browser.
+            pass
+        finally:
+            if own_preview_attempt:
+                try:
+                    self.require_chat(name)
+                    cancel=self.reply_cancel_button()
+                    if cancel.count()==1:
+                        cancel.click(timeout=1200)
+                        cancel.wait_for(state='hidden',timeout=1200)
+                        result['cancelled']=True
+                except Exception:
+                    pass
+        return result
+
+    def _send(self,name,body,reply_id,mark):
+        self.select_chat(name)
+        self.require_chat(name)
+        mark('composer_check')
         editor=self.page.locator('#main footer [contenteditable="true"]')
         if editor.count()!=1 or editor.inner_text().strip():
             raise UIError('Composer unavailable or contains a draft')
+        if reply_id:
+            preview=self.open_reply_preview(name,reply_id,mark)
+        editor=self.page.locator('#main footer [contenteditable="true"]')
+        if editor.count()!=1 or editor.inner_text().strip():
+            raise UIError('Composer unavailable or contains a draft')
+        mark('prepare_text')
         editor.fill(body)
         # Snapshot message identities, not DOM counts, which can stay constant
         # when WhatsApp virtualizes older bubbles as a new one appears.
@@ -1260,7 +1378,9 @@ class Browser:
             raise UIError('Composer does not contain the exact approved text')
         if reply_id and preview.count()!=1:
             raise UIError('Quoted reply preview disappeared before sending')
+        mark('send_pressed')
         editor.press('Enter')
+        mark('verify_delivery')
         # A cleared composer alone is not proof. Require a new outgoing row
         # with the exact body. Never click or send a second time on timeout.
         self.page.wait_for_function(f"""({{before,body}}) => {{

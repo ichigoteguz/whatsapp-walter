@@ -17,7 +17,7 @@ AUDIO_EXTS = {'.ogg', '.opus', '.mp3', '.m4a', '.wav', '.webm', '.aac'}
 MAX_AUDIO = 25 * 1024 * 1024
 MAX_JSON = 2 * 1024 * 1024
 OPS = {'status': 0, 'has_unread': 1, 'select_chat': 1, 'require_chat': 1,
-       'rows': 1, 'inspect_voice': 1, 'pilot_window': 1, 'voice_probe': 2, 'latest_voice_id': 1, 'voice': 2, 'latest_incoming_voice': 1, 'voice_pair': 3, 'latest_voice_target': 2, 'latest_text_messages': 2, 'latest_voice_batch': 3, 'sidebar_diagnostic': 1, 'sidebar_layout': 0, 'dismiss_sidebar_intro': 0, 'sidebar_intro_state': 0, 'catalog': 2, 'recent': 2, 'media': 3, 'send': 3}
+       'rows': 1, 'inspect_voice': 1, 'pilot_window': 1, 'voice_probe': 2, 'latest_voice_id': 1, 'voice': 2, 'latest_incoming_voice': 1, 'voice_pair': 3, 'latest_voice_target': 2, 'latest_text_messages': 2, 'latest_voice_batch': 3, 'sidebar_diagnostic': 1, 'sidebar_layout': 0, 'dismiss_sidebar_intro': 0, 'sidebar_intro_state': 0, 'catalog': 2, 'recent': 2, 'media': 3, 'send': 3, 'probe_reply_preview': 2}
 PUBLIC_ERRORS = {
     'WhatsApp search could not open the verified pilot chat',
     *('Selected chat header could not be verified:'+reason for reason in (
@@ -293,7 +293,9 @@ def serve_one(root, browser, *, allowed_ops=None):
                     or any(x is not None and (type(x) is not str or not (0 if op=='catalog' else 1) <= len(x) <= 8000)
                            for x in args)):
                 raise UIError('Invalid or expired local browser request')
-            active = op in ('catalog','recent','media','send','latest_incoming_voice','voice_pair','latest_voice_target','latest_voice_batch','latest_text_messages','sidebar_diagnostic','sidebar_layout','dismiss_sidebar_intro','sidebar_intro_state')
+            if op == 'probe_reply_preview' and (allowed_ops is None or op not in allowed_ops):
+                raise UIError('Invalid or expired local browser request')
+            active = op in ('probe_reply_preview','catalog','recent','media','send','latest_incoming_voice','voice_pair','latest_voice_target','latest_voice_batch','latest_text_messages','sidebar_diagnostic','sidebar_layout','dismiss_sidebar_intro','sidebar_intro_state')
             if active:
                 browser.prepare_action()
             elif op != 'status' and browser.status() != 'linked':

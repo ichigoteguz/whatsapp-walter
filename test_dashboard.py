@@ -4,7 +4,7 @@ import threading
 from pathlib import Path
 import os,json
 from playwright.sync_api import sync_playwright, expect
-root=Path(__file__).resolve().parent
+root=Path('/app')
 routes=['overview','outbox','connections','keys','instructions','settings']
 calls=[]
 class Server(SimpleHTTPRequestHandler):
@@ -17,8 +17,9 @@ class Server(SimpleHTTPRequestHandler):
 s=ThreadingHTTPServer(('127.0.0.1',0),Server)
 threading.Thread(target=s.serve_forever,daemon=True).start()
 URL=f'http://127.0.0.1:{s.server_port}'
+rules={k:{'mode':'selected','chats':['Orchard Workshop']} for k in ('read','audio','send','reply')}
 note=dict(state='ready',created=1791200100,tries=0)
-draft=dict(id='test-1',chat='Orchard Workshop',state='pending',op='reply',body='Thanks.\n\nI’ll bring it.',created=1791200100,reply_kind='voice',reply_item='synthetic-id',source='agent')
+draft=dict(id='test-1',chat='Orchard Workshop',state='pending',op='reply',body='Thanks.\n\nI’ll bring it.',created=1791200100,reply_kind='voice',reply_item='synthetic-id',source='open-webui')
 uncertain=draft|dict(id='test-2',state='unknown',op='send')
 base=dict(state='linked',browser_mode='docker',chat='',timezone_override_supported=True,host_timezone='America/New_York',effective_timezone='America/New_York',message_timezone='',asr='https://asr.example.test',send='approve',reply='approve',audio_hours=24,item_days=14)
 state={'locked':False,'stale':False,'guide':{'Orchard Workshop':'Riley is the owner.'},'writes':[]}
@@ -32,6 +33,9 @@ def route(r):
         if state['stale']: return r.fulfill(status=500,json={})
         value=dict(checked_at=1791200200,connection=base['state'],since=1791200000,note=note,last_transcribed=1791200125,effective_timezone='America/New_York')
     elif path=='/admin/chatgpt-access': value=dict(send='off',reply='approve',reply_chats=['Orchard Workshop'],chats=['Orchard Workshop'],all_chats=False,mode='scoped')
+    elif path.endswith('/policy'):
+        if method=='PUT': state['policy_write']=q.post_data_json
+        value=dict(ready=True,rules=rules,approval_required=True,approval_configurable='open-webui' in path,actions_off_globally=['send'])
     elif path.endswith('/interpretation'):
         if method=='PUT':
             data=q.post_data_json; state['guide'][data['chat']]=data['instructions']
@@ -75,19 +79,45 @@ with sync_playwright() as w:
     expect(elm('reviewHint')).to_contain_text('Check WhatsApp before retrying')
     expect(elm('reviewApprove')).to_be_hidden();elm('reviewBack').click()
     elm('outboxMore').click();elm('outboxFilter').select_option('history');expect(elm('sends')).to_contain_text('Sent confirmed')
-    dest('connections').click();tab.get_by_role('link',name='ChatGPT',exact=True).click()
-    expect(elm('connectorForm')).to_be_visible()
-    elm('connectorRecent').locator('summary').click()
-    choices=elm('connectorRecent').get_by_role('group').get_by_role('button')
-    expect(choices).to_have_count(5)
-    elm('connectorRecent').get_by_role('button',name='Load more chats').click()
-    expect(choices).to_have_count(15)
-    elm('connectorRecent').get_by_role('button',name='Add Studio 12',exact=True).click()
-    expect(elm('connectorChats')).to_have_value('Orchard Workshop\nStudio 12')
-    elm('connectorRecent').get_by_role('button',name='Remove Studio 12',exact=True).click()
-    expect(elm('connectorChats')).to_have_value('Orchard Workshop')
-    expect(elm('connectorScope')).to_contain_text('Orchard Workshop')
-    expect(elm('connectorWrites')).to_contain_text('Reply')
+    dest('connections').click();tab.get_by_role('link',name='Open WebUI',exact=True).click()
+    expect(tab.locator('[data-connector=open-webui]')).to_be_visible()
+    expect(tab.locator('[data-connector=chatgpt]')).to_be_hidden()
+    expect(tab.locator('[data-connector=open-webui]')).to_contain_text('Blocked by global Send setting')
+    panel=tab.locator('[data-connector=open-webui]')
+    def read_rule(panel):
+        return panel.locator('.policy-row').filter(has=tab.get_by_role('combobox',name='Read messages chat scope'))
+    read=read_rule(panel)
+    assert not any('chat-options' in p for m,p in calls),calls
+    read.get_by_text('Choose chats').click()
+    chips=read.get_by_role('group',name='Recent WhatsApp chats').get_by_role('button')
+    expect(chips).to_have_count(5)
+    state['catalog_failure']=True
+    read.get_by_role('button',name='Load more chats').click()
+    expect(read.get_by_role('button',name='Retry chat list')).to_be_visible()
+    expect(chips).to_have_count(5)
+    state['catalog_failure']=False
+    read.get_by_role('button',name='Retry chat list').click()
+    expect(chips).to_have_count(15)
+    read.get_by_role('button',name='Add Studio 12',exact=True).click()
+    expect(read.get_by_role('textbox')).to_have_value('Orchard Workshop\nStudio 12')
+    expect(read.get_by_role('button',name='Remove Studio 12',exact=True)).to_be_focused()
+    expect(panel).to_contain_text('Unsaved changes')
+    panel.get_by_role('button',name='Save Open WebUI permissions').click()
+    expect(elm('connectorPolicyFeedback')).to_have_text('Open WebUI permissions saved.')
+    assert state['policy_write']['rules']['read']['chats']==['Orchard Workshop','Studio 12']
+    assert state['policy_write']['rules']['audio']['chats']==['Orchard Workshop']
+    tab.get_by_role('link',name='ChatGPT',exact=True).click()
+    read=read_rule(tab.locator('[data-connector=chatgpt]'))
+    read.get_by_text('Choose chats').click()
+    expect(read.get_by_role('textbox')).to_have_value('Orchard Workshop')
+    expect(read.get_by_role('button',name='Add Studio 12',exact=True)).to_be_visible()
+    read.get_by_role('button',name='Load more chats').click()
+    expect(read.get_by_role('group',name='Recent WhatsApp chats').get_by_role('button')).to_have_count(17)
+    expect(read.get_by_role('button',name='Load more chats')).to_be_hidden()
+    dest('instructions').click();elm('interpretationKnown').select_option('Orchard Workshop');expect(elm('interpretationText')).to_have_value('Riley is the owner.')
+    elm('interpretationText').fill('Riley is the owner. Respect quoted attribution.')
+    expect(elm('guideCount')).to_contain_text('Unsaved')
+    elm('interpretationSave').click();expect(elm('interpretationStatus')).to_contain_text('saved')
     dest('settings').click();expect(elm('timezoneHint')).to_contain_text('America/New_York')
     dest('keys').click();expect(elm('chatOptions')).to_contain_text('Orchard Workshop')
     assert not errors,errors
@@ -105,4 +135,4 @@ with sync_playwright() as w:
     state['locked']=True;tab.reload();expect(elm('loginButton')).to_have_text('Sign in with passkey');expect(elm('app')).to_be_hidden();expect(elm('status')).to_be_empty()
     assert not errors,errors
     browser.close()
-print('Dashboard browser checks passed: status, links, drafts, connector scope, keys, narrow phone layout, and sign-in.')
+print('Dashboard browser checks passed: status, links, drafts, permissions, guides, keys, narrow phone layout, and sign-in.')

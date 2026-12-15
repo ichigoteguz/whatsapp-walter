@@ -13,6 +13,30 @@ network_examples = {b'10.0.0.0', b'172.16.0.0', b'192.168.0.0'}
 key_material = re.compile(rb'(?:gh[pousr]_[A-Za-z0-9]{28,}|sk-(?:proj-)?[A-Za-z0-9_-]{24,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|xox[baprs]-[A-Za-z0-9-]{12,}|AKIA[A-Z0-9]{16})')
 private_site = re.compile(rb'https?://(?:[A-Za-z0-9-]+\.)+chatgpt\.site\b')
 
+screenshot_names = {
+    'sign-in', 'overview', 'chatgpt-connection', 'open-webui-connection',
+    'outbox', 'instructions', 'settings', 'mobile',
+}
+screenshot_paths = {f'docs/screenshots/{name}.png' for name in screenshot_names}
+# Exact names and basic PNG structure are defense in depth. Review screenshot
+# pixels separately: the index checker cannot detect private text in a picture.
+def screenshot_ok(data):
+    if not data.startswith(b'\x89PNG\r\n\x1a\n') or len(data) > 2_000_000:
+        return False
+    off, seen = 8, set()
+    while off + 12 <= len(data):
+        length = int.from_bytes(data[off:off + 4], 'big')
+        kind = data[off + 4:off + 8]
+        end = off + 12 + length
+        if end > len(data) or kind not in {b'IHDR', b'IDAT', b'IEND', b'sRGB', b'gAMA', b'cHRM', b'pHYs'}:
+            return False
+        if kind == b'IEND':
+            return end == len(data) and length == 0 and {b'IHDR', b'IDAT'} <= seen
+        seen.add(kind)
+        off = end
+    return False
+
+
 def main():
     errors = []
     rows = subprocess.check_output(['git', 'ls-files', '-z', '--stage']).split(b'\0')
@@ -32,8 +56,12 @@ def main():
         data = subprocess.check_output(['git', 'cat-file', 'blob', ident.decode('ascii')])
         if p.as_posix() == 'scripts/check-release-privacy.py':
             continue
+        if p.as_posix() in screenshot_paths:
+            if not screenshot_ok(data):
+                errors.append((p, 'screenshot is not a metadata-free documentation PNG'))
+            continue
         if b'\0' in data:
-            if p.as_posix() not in {'walter-icon.png', 'docs/art/Walter-mascot-character-sheet.png'}:
+            if p.as_posix() not in {'walter-icon.png', 'walter-icon-transparent.png', 'docs/art/Walter-mascot-character-sheet.png'}:
                 errors.append((p, 'review this binary before publishing'))
             continue
         if (key_material.search(data) or private_site.search(data) or

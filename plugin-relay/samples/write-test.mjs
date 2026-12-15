@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import entry from '../dist/server/index.js';
 import {writeTools,writeCall,writeRoute,writeReview} from '../dist/server/write.js';
 const d=new DatabaseSync(':memory:');
-for(const name of ['0003_walter_presence','0005_walter_write','0007_walter_message_review']){
+for(const name of ['0003_walter_presence','0005_walter_write','0007_walter_message_review','0008_walter_write_policy']){
  if(name.startsWith('0003')) d.exec("CREATE TABLE walter_live_note_jobs(dummy TEXT);");
  d.exec(readFileSync(new URL('../drizzle/'+name+'.sql',import.meta.url),'utf8'));
 }
@@ -35,7 +35,7 @@ const absent={request_id:'e'.repeat(8)+'-eeee-eeee-eeee-'+'e'.repeat(12)};
 assert.equal((await call('get_walter_write_status',absent,ownerReq('user-fixture',''),ownerAliases)).structuredContent.state,'not_found');
 assert.equal((await call('get_walter_write_status',absent,ownerReq('browser-owner-alias'),ownerAliases)).structuredContent.state,'not_found');
 assert((await call('get_walter_write_status',absent,ownerReq('stranger','stranger@example.invalid'),ownerAliases)).isError);
-assert.match((await call('request_walter_send',sendReq,ownerReq(),{...env,WALTER_CHATGPT_PILOT_CHAT:'Different fixture'})).structuredContent.error,/outside/);
+assert.match((await call('request_walter_send',sendReq,ownerReq(),{...env,WALTER_CHATGPT_PILOT_CHAT:'Different fixture'})).structuredContent.error,/not allowed/);
 assert((await call('request_walter_send',{...sendReq,approved:true})).isError);
 assert.equal((await op('claim',{},'f'.repeat(64))).status,403);
 const a=(await call('request_walter_send',sendReq)).structuredContent;

@@ -1,10 +1,12 @@
 """Walter CLX: service only for explicitly queued, owner-scoped read jobs."""
-import base64, fcntl, json, os, re, signal, subprocess, sys, time
+import base64, fcntl, hashlib, hmac, json, os, re, signal, subprocess, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.error import HTTPError
 import writes
+import media
 
 TARGET='approved-voice-read-only'
 SCOPED_TARGET='agent-scoped-voice-read-only'
@@ -24,7 +26,7 @@ def mark(state,step='',job_id=None):
 
 def unpack(raw):
     val=json.loads(raw)
-    if not isinstance(val,dict) or set(val)-{'relay_url','site','worker','chat','agent_key','send_key','reply_key'}: raise ValueError('config')
+    if not isinstance(val,dict) or set(val)-{'relay_url','site','worker','chat','agent_key','send_key','reply_key','unified'}: raise ValueError('config')
     url=val['relay_url'].rstrip('/')
     u=urlsplit(url)
     if u.scheme!='https' or not u.hostname or u.username or u.password or u.path or u.query or u.fragment:
@@ -41,14 +43,18 @@ def unpack(raw):
         if not re.fullmatch(r'[A-Za-z0-9_-]{43}',val['site']): raise ValueError('site credential')
         headers['OAI-Sites-Authorization']='Bearer '+val['site']
     write_keys={op:val[op+'_key'] for op in ('send','reply') if op+'_key' in val}
-    if write_keys and (not agent_key or any(not isinstance(k,str) or not re.fullmatch(r'[A-Za-z0-9_-]{48}',k) or k==agent_key for k in write_keys.values())):
-        raise ValueError('Optional write keys must be separate dedicated keys')
+    if val.get('unified') is True:
+        if not agent_key or write_keys:
+            raise ValueError('Expected one unified Walter credential')
+        write_keys={op:agent_key for op in ('send','reply')}
+    elif 'unified' in val or write_keys and (not agent_key or any(not isinstance(k,str) or not re.fullmatch(r'[A-Za-z0-9_-]{48}',k) or k==agent_key for k in write_keys.values())):
+        raise ValueError('Optional legacy write keys must be separate dedicated keys')
     return url+'/relay/live/', headers,chat,agent_key,write_keys
 
 def request(opener, base, headers, route, payload=None):
-    if route not in {'check','presence','claim','complete','../write/claim','../write/complete','../write/capabilities'}: raise ValueError('route')
+    if route not in {'check','presence','claim','complete','../write/claim','../write/complete','../write/capabilities','../write/policy','../media/policy','../media/claim','../media/complete'}: raise ValueError('route')
     body=json.dumps(payload or {},ensure_ascii=False).encode()
-    path=base.removesuffix('live/')+'write/'+route.rsplit('/',1)[-1] if route.startswith('../write/') else base+route
+    path=base.removesuffix('live/')+route.removeprefix('../') if route.startswith(('../write/','../media/')) else base+route
     req=Request(path, data=body, headers={**headers,'Content-Type':'application/json; charset=utf-8'}, method='POST')
     with opener.open(req,timeout=15) as res:
         return json.loads(res.read(65536))
@@ -62,7 +68,8 @@ def local_scope(agent_key):
         with build_opener(ProxyHandler({}),NoRedirect()).open(req,timeout=5) as res:
             scope=json.loads(res.read(131072))
         ops,chats=scope.get('ops'),scope.get('chats')
-        if not isinstance(ops,list) or set(ops) not in ({'read'},{'read','audio'}) or not isinstance(chats,list): return {}
+        unified=scope.get('connector_unified') is True and set(ops or ())=={'read','audio','media','send','reply'}
+        if not isinstance(ops,list) or not (unified or set(ops) in ({'read'},{'read','audio'})) or not isinstance(chats,list): return {}
         return scope
     except Exception:
         return {}
@@ -70,12 +77,65 @@ def local_scope(agent_key):
 def can_read(chat,agent_key,*,audio=True):
     if not exact_chat(chat): return False
     scope=local_scope(agent_key)
-    return ('read' in scope.get('ops',[]) and (not audio or 'audio' in scope['ops']) and
-            (scope.get('all_chats') is True or chat in scope.get('chats',[])))
+    # Audio batches can carry surrounding text, so require both grants.
+    return writes.grant_allows(scope,'read',chat) and (not audio or writes.grant_allows(scope,'audio',chat))
+
+def publish_write_policy(opener,base,headers,write_keys,features):
+    if features.get('policy_v2') is not True:
+        return False
+    key=hashlib.sha256(headers['X-Walter-Live'].encode()).digest()
+    payload={'approval_required':True,'epoch':0}
+    approval_modes=[]
+    per_op=features.get('per_operation_approval') is True
+    for op in ('send','reply'):
+        bearer=write_keys.get(op)
+        off={'mode':'off','hashes':[],'legacy':True}|({'approval_required':True} if per_op else {})
+        payload[op]=off
+        if not bearer or features.get(op) is not True:
+            continue
+        try:
+            grants=writes.request('/v1/chats',bearer)
+        except HTTPError as error:
+            if error.code in (401,403): continue
+            raise
+        if not (grants.get('connector_write_only') is True or grants.get('connector_unified') is True) or op not in grants.get('ops',[]):
+            continue
+        epoch=grants.get('policy_epoch',0)
+        if type(epoch) is not int or not 0<=epoch<2**53:
+            raise ValueError('write policy epoch')
+        payload['epoch']=max(payload['epoch'],epoch)
+        rule=grants.get('access_rules',{}).get(op)
+        legacy=rule is None
+        if legacy:
+            chats=grants.get('legacy_chats',grants.get('chats',[]))
+            rule={'mode':'selected' if chats else 'off','chats':chats}
+        mode=rule.get('mode')
+        global_mode=grants.get('global_writes',{}).get(op)
+        if mode=='off' or global_mode=='off':
+            continue
+        requires_approval=grants.get('approval_required') is not False or global_mode=='approve'
+        approval_modes.append(requires_approval)
+        if mode not in ('selected','all'):
+            raise ValueError('write policy mode')
+        chats=rule.get('chats',[])
+        if mode=='selected':
+            if not isinstance(chats,list) or not 1<=len(chats)<=100 or not all(exact_chat(n) for n in chats):
+                raise ValueError('write policy chats')
+        elif chats:
+            raise ValueError('write policy all chats')
+        mac=lambda chat: hmac.new(key,json.dumps(['walter-scope-v2',op,chat],ensure_ascii=False,separators=(',',':')).encode('utf-8'),hashlib.sha256).hexdigest()
+        payload[op]={'mode':mode,'hashes':sorted(set(mac(n) for n in chats)),'legacy':legacy}|({'approval_required':requires_approval} if per_op else {})
+    payload['approval_required']=not approval_modes or any(approval_modes)
+    return request(opener,base,headers,'../write/policy',payload).get('accepted') is True
 
 def report_connector(chat,agent_key,write_keys=None,enabled=None):
     v={'mode':'pilot','chat':chat} if not agent_key else {'mode':'scoped','agent_id':local_scope(agent_key).get('agent_id')}
-    if write_keys and enabled:
+    unified=bool(agent_key and write_keys and all(k==agent_key for k in write_keys.values()) and local_scope(agent_key).get('connector_unified') is True)
+    if unified:
+        v['mode']='unified'
+        for op in ('send','reply','media'):
+            v[op+'_available']=bool(enabled and enabled.get(op) is True)
+    if write_keys and enabled and not unified:
         for op,key in write_keys.items():
             if enabled.get(op) is True:
                 try:
@@ -84,6 +144,8 @@ def report_connector(chat,agent_key,write_keys=None,enabled=None):
                         v[op+'_agent_id']=conf.get('agent_id')
                 except Exception:
                     pass
+    if enabled and enabled.get('policy_v2_ready') is True:
+        v['policy_v2']=True
     p=ROOT/'connector.tmp'
     p.write_text(json.dumps(v),encoding='utf-8')
     p.replace(ROOT/'connector.json')
@@ -93,8 +155,7 @@ def can_register_reply(chat,reply_key):
         return False
     try:
         conf=writes.request('/v1/chats',reply_key)
-        return (conf.get('connector_write_only') is True and 'reply' in conf.get('ops',[]) and
-                isinstance(conf.get('chats'),list) and chat in conf['chats'])
+        return (conf.get('connector_write_only') is True or conf.get('connector_unified') is True) and writes.grant_allows(conf,'reply',chat)
     except Exception:
         return False
 
@@ -157,7 +218,7 @@ def browser_presence():
 
 def loop(base,headers,chat,agent_key=None,write_keys=None):
     opener=build_opener(NoRedirect())
-    last_beat=0; st='offline'; connected=False
+    last_beat=0; st='offline'; connected=False; media_ready=False
     while True:
         job=None
         try:
@@ -167,9 +228,25 @@ def loop(base,headers,chat,agent_key=None,write_keys=None):
                 connected=True
             if time.monotonic()-last_beat>=8:
                 features={}
+                if agent_key and local_scope(agent_key).get('connector_unified') is True:
+                    # The supervised launcher can stay running during an upgrade.
+                    # Only the local authenticated scope activates the unified mode.
+                    write_keys={op:agent_key for op in ('send','reply')}
                 if write_keys:
-                    try: features=request(opener,base,headers,'../write/capabilities')
-                    except Exception: pass
+                    try:
+                        features=request(opener,base,headers,'../write/capabilities')
+                        features['policy_v2_ready']=publish_write_policy(opener,base,headers,write_keys,features)
+                    except Exception:
+                        pass
+                media_ready=False
+                if agent_key and features.get('media') is True:
+                    try:
+                        scope=local_scope(agent_key)
+                        if scope.get('connector_unified') is True:
+                            key=hashlib.sha256(headers['X-Walter-Live'].encode()).digest()
+                            media_ready=request(opener,base,headers,'../media/policy',media.policy(scope,key)).get('accepted') is True
+                    except Exception:pass
+                features['media']=media_ready
                 report_connector(chat,agent_key,write_keys,features)
                 st=browser_presence()
                 if request(opener,base,headers,'presence',{'state':st}).get('worker_authenticated') is not True:
@@ -191,6 +268,19 @@ def loop(base,headers,chat,agent_key=None,write_keys=None):
                             request(opener,base,headers,'../write/complete',out)
                     except Exception:
                         # Never retry an uncertain write claim. Read polling is independent.
+                        pass
+                if media_ready and agent_key:
+                    try:
+                        media_job=request(opener,base,headers,'../media/claim')
+                        if not media_job.get('idle'):
+                            result=media.retrieve(agent_key,media_job)
+                            # Reconfirm the current policy after browser I/O so stale
+                            # authorizations cannot release a completed download.
+                            scope=local_scope(agent_key)
+                            key=hashlib.sha256(headers['X-Walter-Live'].encode()).digest()
+                            request(opener,base,headers,'../media/policy',media.policy(scope,key))
+                            request(opener,base,headers,'../media/complete',result)
+                    except Exception:
                         pass
                 if not (ROOT/'status.json').exists(): mark('waiting')
                 time.sleep(4); continue

@@ -467,6 +467,174 @@ class ConnectorDraftAPI(Policy):
         self.assertEqual(self.http.get('/v1/sends/'+reply.json['id'],headers=auth).status_code,401)
 
 
+class ManagedConnectorPolicy(Policy):
+
+    def test_private_guides_scope_and_chronological_positions(self):
+        route='/admin/connectors/open-webui/interpretation'
+        public=b.app.test_client()
+        self.assertEqual(public.get(route,base_url=self.local,headers=self.agent).status_code,401)
+        guide={'chat':'Sandbox contact','instructions':'Riley is me. Preserve uncertainty.\nUse the chat order.'}
+        def save(data,origin=None):
+            return self.http.put(route,base_url=self.local,headers={'Origin':origin or self.local},json=data)
+        self.assertEqual(save(guide,'https://invalid.example').status_code,403)
+        self.assertEqual(save(guide|{'instructions':'x'*4001}).status_code,400)
+        self.assertEqual(save(guide).json['guides'],{'Sandbox contact':guide['instructions']})
+        issued=self.http.post('/admin/connectors/open-webui/key',headers=self.admin,base_url=self.local,json={})
+        auth={'Authorization':'Bearer '+issued.json['token']}
+        policy_route='/admin/connectors/open-webui/policy'
+        rules=self.http.get(policy_route,base_url=self.local).json['rules']
+        rules['read']={'mode':'all','chats':[]}
+        self.assertEqual(self.http.put(policy_route,base_url=self.local,headers=self.admin,
+            json={'rules':rules,'approval_required':True}).status_code,200)
+        source=[{'id':'demo-old','kind':'voice','text':'','direction':'incoming'},
+                {'id':'demo-middle','kind':'text','text':'A fictional reply','direction':'outgoing'},
+                {'id':'demo-new','kind':'voice','text':'','direction':'incoming'}]
+        with patch.object(b,'browser_call',return_value=({'value':source},200)):
+            def recent(headers,chat):
+                return self.http.post('/v1/messages',headers=headers,json={'chat':chat,'allow_read_receipt':True}).json
+            x=recent(auth,guide['chat'])
+            self.assertEqual(x['order'],'oldest_first')
+            self.assertEqual([v['chat_position'] for v in x['messages']],[1,2,3])
+            self.assertEqual(x['owner_interpretation_guide'],guide['instructions'])
+            self.assertNotIn('owner_interpretation_guide',recent(auth,'Fictional other chat'))
+            self.assertNotIn('owner_interpretation_guide',recent(self.agent,guide['chat']))
+            item='/v1/items/'+x['messages'][0]['id']
+            self.assertEqual(self.http.get(item,headers=auth).json['owner_interpretation_guide'],guide['instructions'])
+            self.assertNotIn('owner_interpretation_guide',self.http.get(item,headers=self.agent).json)
+            self.assertEqual(save(guide|{'instructions':''}).json['guides'],{})
+            self.assertNotIn('owner_interpretation_guide',self.http.get(item,headers=auth).json)
+
+    def test_owner_edit_keeps_key_and_rechecks_each_operation(self):
+        path='/admin/connectors/open-webui/policy'
+        endpoint='/admin/connectors/open-webui/key'
+        self.assertEqual(b.app.test_client().get(path,headers=self.agent,base_url=self.local).status_code,401)
+        self.assertFalse(self.http.get(path,base_url=self.local).json['ready'])
+        issued=self.http.post(endpoint,json={},headers=self.admin,base_url=self.local)
+        self.assertEqual(issued.status_code,201)
+        bearer={'Authorization':'Bearer '+issued.json['token']}
+        self.assertEqual(self.http.post(endpoint,json={},headers=self.admin,base_url=self.local).status_code,409)
+        policy=self.http.get(path,base_url=self.local).json
+        self.assertTrue(policy['approval_required'])
+        self.assertTrue(all(r['mode']=='off' for r in policy['rules'].values()))
+        self.config(send='approve',reply='approve')
+        refs=iter('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeee'+x for x in 'abcdef')
+        def draft(chat='Sandbox contact',route='/v1/drafts/send'):
+            return self.http.post(route,headers=bearer,json={'chat':chat,'text':'Synthetic test','draft_ref':next(refs)})
+        self.assertEqual(draft().status_code,403)
+        rules=policy['rules']|{'read':{'mode':'all','chats':[]},'send':{'mode':'selected','chats':['Sandbox contact']}}
+        def save(required,rs=rules):
+            return self.http.put(path,base_url=self.local,headers=self.admin,json={'approval_required':required,'rules':rs})
+        self.assertEqual(save(True,rules|{'audio':{'mode':'all','chats':['Bad input']}}).status_code,400)
+        self.assertEqual(save(True).status_code,200)
+        self.assertEqual(draft('Different contact').status_code,403)
+        pending=draft(); self.assertEqual(pending.json['state'],'pending')
+        self.assertEqual(save(False).status_code,200)
+        self.assertEqual(self.http.get('/v1/sends/'+pending.json['id'],headers=bearer).json['state'],'cancelled')
+        self.assertEqual(draft().json['state'],'pending')
+        queued=draft(route='/v1/direct/send'); self.assertEqual(queued.json['state'],'queued')
+        self.assertEqual(save(True).status_code,200)
+        self.assertEqual(self.http.get('/v1/sends/'+queued.json['id'],headers=bearer).json['state'],'cancelled')
+        model=Mock(); b.dispatch(model); model.send.assert_not_called()
+        with b.db() as c:
+            ident=issued.json['id']
+            self.assertTrue(b.scope(c,ident,'read','A different chat'))
+            self.assertFalse(b.scope(c,ident,'audio','Sandbox contact'))
+            self.assertFalse(b.scope(c,ident,'reply','Sandbox contact'))
+            self.assertFalse(b.scope(c,ident,'send','A different chat'))
+        self.config(send='off')
+        self.assertEqual(draft().status_code,403)
+
+    def test_chatgpt_keeps_legacy_keys_bound_and_does_not_enable_auto(self):
+        with patch.object(b,'CONNECTOR_RUNTIME',Path(self.tmp.name)/'connector.json'):
+            def issue(ops,write=False):
+                z=self.http.post('/admin/agents',headers=self.admin,base_url=self.local,json={
+                    'label':'Fixture connector','ops':ops,'chats':['Sandbox contact'],'connector_write_only':write})
+                self.assertEqual(z.status_code,201); return z.json
+            read=issue(['read','audio']); send=issue(['send'],True); reply=issue(['reply'],True)
+            b.CONNECTOR_RUNTIME.write_text(json.dumps({'mode':'scoped','agent_id':read['id'],'send_agent_id':send['id'],'reply_agent_id':reply['id']}))
+            endpoint='/admin/connectors/chatgpt/policy'
+            p=self.http.get(endpoint,base_url=self.local).json
+            self.assertEqual(set(p['rules']),{'read','audio','send','reply'})
+            self.assertTrue(all(x['mode']=='selected' for x in p['rules'].values()))
+            rules=p['rules']|{'read':{'mode':'off','chats':[]},'send':{'mode':'all','chats':[]}}
+            self.assertEqual(self.http.put(endpoint,headers=self.admin,base_url=self.local,
+                json={'approval_required':False,'rules':rules}).status_code,409)
+            self.assertEqual(self.http.put(endpoint,headers=self.admin,base_url=self.local,
+                json={'approval_required':True,'rules':rules}).status_code,200)
+            with b.db() as c:
+                self.assertFalse(b.scope(c,read['id'],'read','Sandbox contact'))
+                self.assertTrue(b.scope(c,read['id'],'audio','Sandbox contact'))
+                self.assertTrue(b.scope(c,send['id'],'send','Any synthetic chat'))
+                self.assertFalse(b.scope(c,reply['id'],'reply','Any synthetic chat'))
+            self.assertEqual(self.http.put('/admin/chatgpt-access',headers=self.admin,base_url=self.local,
+                json={'chats':['Other'],'all_chats':False}).status_code,409)
+
+
+class PhoneReviewPolicy(Policy):
+    def test_remote_review_only_authorizes_exact_pending_managed_draft(self):
+        remote='https://review.example.test'
+        with patch.object(b,'PHONE_ORIGIN',remote):
+            self.config(send='approve')
+            issued=self.http.post('/admin/connectors/open-webui/key',json={},headers=self.admin,base_url=self.local)
+            self.assertEqual(issued.status_code,201)
+            key=issued.json['token']
+            bearer={'Authorization':'Bearer '+key}
+            policy=self.http.get('/admin/connectors/open-webui/policy',base_url=self.local).json
+            policy['rules']['send']={'mode':'selected','chats':['Sandbox contact']}
+            self.assertEqual(self.http.put('/admin/connectors/open-webui/policy',base_url=self.local,headers=self.admin,json={'rules':policy['rules'],'approval_required':True}).status_code,200)
+            ref='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+            payload={'chat':'Sandbox contact','text':'Fixture exact message','draft_ref':ref}
+            draft=self.http.post('/v1/drafts/send',headers=bearer,json=payload)
+            self.assertEqual(draft.status_code,202)
+            ident=draft.json['id']; path='/review-api/drafts/'+ident
+            self.assertEqual(draft.json['review_url'],remote+'/review/'+ident)
+            self.assertEqual(self.http.post('/v1/direct/send',headers=bearer,json=payload).status_code,403)
+            phone=b.app.test_client()
+            self.assertEqual(phone.get(path,base_url=self.local).status_code,404)
+            self.assertEqual(phone.get(path,base_url=remote).status_code,401)
+            raw=secrets.token_urlsafe(32)
+            h=hashlib.sha256(raw.encode()).digest()
+            with b.PHONE_LOCK: b.PHONE_SESSIONS[h]=time.monotonic()+40
+            self.addCleanup(b.PHONE_SESSIONS.pop,h,None)
+            phone.set_cookie(b.PHONE_COOKIE,raw,domain='review.example.test',path='/review-api')
+            self.assertEqual(phone.get('/admin/agents',base_url=remote).status_code,401)
+            self.assertEqual(phone.get(path,base_url=remote).json['text'],'Fixture exact message')
+            self.assertEqual(phone.post(path,base_url=remote,headers={'Origin':'https://elsewhere.example'},json={'decision':'approve'}).status_code,403)
+            self.assertEqual(phone.post(path,base_url=remote,headers={'Origin':remote},json={'decision':'approve','text':'Modified'}).status_code,400)
+            self.assertEqual(phone.post(path,base_url=remote,headers={'Origin':remote},json={'decision':'approve'}).json,{'state':'queued'})
+            self.assertEqual(phone.post(path,base_url=remote,headers={'Origin':remote},json={'decision':'approve'}).status_code,404)
+            self.assertEqual(self.http.get('/v1/sends/'+ident,headers=bearer).json['state'],'queued')
+
+
+class NativeReviewPolicy(Policy):
+    def test_model_key_cannot_approve_and_ui_approval_is_bound_to_exact_draft(self):
+        self.config(send='approve')
+        issue=self.http.post('/admin/connectors/open-webui/key',base_url=self.local,headers=self.admin,json={})
+        bearer={'Authorization':'Bearer '+issue.json['token']}
+        config='/admin/connectors/open-webui/policy'
+        rules=self.http.get(config,base_url=self.local).json['rules']
+        rules['send']={'mode':'selected','chats':['Sandbox contact']}
+        self.assertEqual(self.http.put(config,base_url=self.local,headers=self.admin,json={'approval_required':True,'rules':rules}).status_code,200)
+        proof=self.http.post('/admin/connectors/open-webui/native-approval-key',base_url=self.local,headers=self.admin,json={})
+        ui=bearer|{'X-Walter-UI-Approval':proof.json['token']}
+        refs=('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee','aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeef')
+        ids=[self.http.post('/v1/drafts/send',headers=bearer,json={
+            'chat':'Sandbox contact','text':'Fixture '+str(i),'draft_ref':ref}).json['id'] for i,ref in enumerate(refs)]
+        path='/v1/ui-review/'+ids[0]
+        self.assertEqual(self.http.get(path,headers=bearer).status_code,401)
+        self.assertEqual(self.http.get(path,headers=self.agent|{'X-Walter-UI-Approval':proof.json['token']}).status_code,403)
+        prepared=self.http.get(path,headers=ui)
+        self.assertEqual(prepared.json['text'],'Fixture 0')
+        requested={'decision':'approve','digest':prepared.json['digest']}
+        self.assertEqual(self.http.post('/v1/ui-review/'+ids[1],headers=ui,json=requested).status_code,409)
+        self.assertEqual(self.http.post(path,headers=bearer,json=requested).status_code,401)
+        self.assertEqual(self.http.post(path,headers=ui,json=requested).json['state'],'queued')
+        self.assertEqual(self.http.post(path,headers=ui,json=requested).status_code,404)
+        self.assertEqual(self.http.get('/v1/sends/'+ids[1],headers=bearer).json['state'],'pending')
+        self.http.delete('/admin/connectors/open-webui/native-approval-key',base_url=self.local,headers=self.admin)
+        self.assertEqual(self.http.get('/v1/ui-review/'+ids[1],headers=ui).status_code,403)
+
+
 class WhatsAppUIFixture(unittest.TestCase):
     def test_full_unlinked_viewport_only_and_no_fresh_reload(self):
         import struct
@@ -865,8 +1033,8 @@ class ConnectorBrowserWrite(unittest.TestCase):
                 chromium.close()
 
     def test_confirmation_rejects_incoming_or_stale_matching_bubble(self):
-        from browser import Browser
-        from playwright.sync_api import sync_playwright,TimeoutError
+        from browser import Browser, SendUIError
+        from playwright.sync_api import sync_playwright
         with sync_playwright() as pw:
             chromium=pw.chromium.launch(headless=True)
             try:
@@ -897,8 +1065,9 @@ class ConnectorBrowserWrite(unittest.TestCase):
                                 : '<div data-id="ABC0004"><div data-testid="quoted-message"><span data-icon="tail-out"></span></div><span data-testid="selectable-text">Approved text</span>'+(INCOMING==='modern'?'<span data-icon="tail-in"></span>':INCOMING==='pending'?'<span data-icon="tail-out"></span><div data-testid="msg-meta"><span aria-label=" Pending "></span></div>':'')+'</div>');
                             });
                           </script>""".replace('INCOMING',repr(incoming)))
-                        with self.assertRaises(TimeoutError):
+                        with self.assertRaises(SendUIError) as raised:
                             browser.send('Sandbox contact','Approved text',None)
+                        self.assertEqual(raised.exception.stage,'verify_delivery')
                         self.assertEqual(page.evaluate('window.presses'),1)
             finally:
                 chromium.close()
@@ -916,60 +1085,98 @@ class ConnectorBrowserWrite(unittest.TestCase):
             browser.send('Sandbox contact','Approved text',None)
         editor.press.assert_not_called()
 
-    def test_reply_accepts_nested_menu_and_verified_cancel(self):
-        from browser import Browser, UIError
+    def test_reply_waits_for_exact_bubble_menu_and_delayed_preview(self):
+        from browser import Browser
         from playwright.sync_api import sync_playwright
         with sync_playwright() as pw:
-            chrome=pw.chromium.launch(headless=True)
+            chromium=pw.chromium.launch(headless=True)
+            try:
+                page=chromium.new_page()
+                browser=Browser(Path('/tmp'))
+                browser.page=page
+                browser.select_chat=Mock()
+                browser.require_chat=Mock()
+                page.set_content("""
+                  <style>[data-id] button{visibility:hidden}[data-id]:hover button{visibility:visible}</style>
+                  <div id="main">
+                    <div class="message-out" data-id="true_target"><span class="selectable-text">Prior text</span>
+                        <button aria-label="Message options">Menu</button></div>
+                    <div class="message-out" data-id="true_other"><span class="selectable-text">Other text</span></div>
+                    <div role="menu" hidden><button>Reply</button></div>
+                    <footer><div contenteditable="true"></div></footer>
+                  </div>
+                  <script>
+                    window.presses=0;
+                    const target=document.querySelector('[data-id=true_target]');
+                    const menu=document.querySelector('[role=menu]');
+                    const editor=document.querySelector('[contenteditable]');
+                    const footer=document.querySelector('footer');
+                    target.querySelector('button').onclick=()=>{menu.hidden=false};
+                    menu.querySelector('button').onclick=()=>{
+                      menu.hidden=true;
+                      setTimeout(()=>footer.insertAdjacentHTML('afterbegin','<button aria-label="Cancel reply">Prior text</button>'),180);
+                    };
+                    editor.addEventListener('keydown',e=>{
+                      if(e.key!=='Enter') return;
+                      e.preventDefault();
+                      window.presses++;
+                      if(!footer.querySelector('[aria-label="Cancel reply"]') || editor.innerText!=='Approved reply') return;
+                      footer.insertAdjacentHTML('beforebegin','<div class="message-out" data-id="true_new"><div data-testid="quoted-message">Prior text</div><span class="selectable-text">Approved reply</span></div>');
+                      editor.textContent='';
+                    });
+                  </script>
+                """)
+                browser.send('Sandbox contact','Approved reply','true_target')
+                self.assertEqual(page.evaluate('window.presses'),1)
+                self.assertEqual(page.locator('[data-id=true_new] [data-testid=quoted-message]').inner_text(),'Prior text')
+            finally:
+                chromium.close()
+
+    def test_reply_preview_accepts_nested_menu_with_one_action_and_cancels(self):
+        from browser import Browser
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            chromium=pw.chromium.launch(headless=True)
             try:
                 for extra in ('','<div role="menu"><button role="menuitem">Reply</button></div>'):
-                    page=chrome.new_page()
-                    bridge=Browser(Path('/tmp'))
-                    bridge.page=page
-                    bridge.select_chat=Mock()
-                    bridge.require_chat=Mock()
-                    page.set_content('''
-                      <div id="main">
-                        <div data-id="true_fixture"><button aria-label="Message options">Menu</button></div>
-                        <div id="popup" role="menu" hidden>
-                          <div role="menu"><button id="reply" role="menuitem">Reply</button></div>
-                          EXTRA
+                    with self.subTest(ambiguous=bool(extra)):
+                        page=chromium.new_page()
+                        b=Browser(Path('/tmp'))
+                        b.page=page
+                        b.select_chat=Mock()
+                        b.require_chat=Mock()
+                        page.set_content('''
+                        <div id="main">
+                          <div data-id="target"><button aria-label="Message options">Menu</button></div>
+                          <div id="popup" role="menu" hidden>
+                            <div role="menu"><button id="reply" role="menuitem">Reply</button></div>
+                            EXTRA
+                          </div>
+                          <footer><div contenteditable="true"></div></footer>
                         </div>
-                        <footer><div contenteditable="true"></div></footer>
-                      </div>
-                      <script>
-                        window.presses=0;
-                        document.querySelector('[data-id] button').onclick=()=>popup.hidden=false;
-                        reply.onclick=()=>{
-                          popup.hidden=true;
-                          document.querySelector('footer').insertAdjacentHTML('afterbegin',
-                            '<span data-testid="quoted-message">Original fixture text</span><button aria-label="Cancel">×</button>');
-                        };
-                        const editor=document.querySelector('[contenteditable]');
-                        editor.addEventListener('keydown',e=>{
-                          if(e.key!=='Enter')return;
-                          e.preventDefault();
-                          window.presses++;
-                          if(!document.querySelector('footer [data-testid="quoted-message"]'))return;
-                          document.querySelector('footer').insertAdjacentHTML('beforebegin',
-                            '<div class="message-out" data-id="true_new"><span class="selectable-text">Approved fixture text</span></div>');
-                          editor.textContent='';
-                        });
-                      </script>
-                    '''.replace('EXTRA',extra))
-                    if extra:
-                        with self.assertRaises(Exception):
-                            bridge.send('Sandbox contact','Approved fixture text','true_fixture')
+                        <script>
+                          window.presses=0;
+                          document.addEventListener('keydown',e=>{if(e.key==='Enter')window.presses++});
+                          document.querySelector('[data-id] button').onclick=()=>popup.hidden=false;
+                          reply.onclick=()=>{
+                            popup.hidden=true;
+                            document.querySelector('footer').insertAdjacentHTML('afterbegin',
+                              '<div><span data-testid="quoted-message">Quote</span><button aria-label="Cancel" onclick="this.parentElement.remove()">×</button></div>');
+                          };
+                        </script>
+                        '''.replace('EXTRA',extra))
+                        result=b.probe_reply_preview('Sandbox contact','target')
+                        self.assertEqual(result['preview'],not extra)
+                        self.assertEqual(result['cancelled'],not extra)
                         self.assertEqual(page.evaluate('window.presses'),0)
-                    else:
-                        bridge.send('Sandbox contact','Approved fixture text','true_fixture')
-                        self.assertEqual(page.evaluate('window.presses'),1)
-                    page.close()
+                        self.assertEqual(page.locator('[contenteditable]').inner_text(),'')
+                        self.assertEqual(page.get_by_role('button',name='Cancel',exact=True).count(),0)
+                        page.close()
             finally:
-                chrome.close()
+                chromium.close()
 
     def test_reply_fails_closed_when_quote_preview_is_absent(self):
-        from browser import Browser, UIError
+        from browser import Browser, SendUIError
         browser=Browser(Path('/tmp'))
         browser.page=Mock()
         browser.select_chat=Mock()
@@ -983,9 +1190,11 @@ class ConnectorBrowserWrite(unittest.TestCase):
         menu.count.side_effect=[0,1]
         menu.get_by_text.return_value.filter.return_value.count.return_value=1
         editor.get_by_role.return_value.filter.return_value.count.return_value=0
-        with self.assertRaisesRegex(UIError,'Quoted reply preview'):
+        with self.assertRaisesRegex(SendUIError,'Quoted reply preview') as raised:
             browser.send('Sandbox contact','Approved reply','false_voice_123')
+        self.assertEqual(raised.exception.stage,'quote_preview')
         browser.message.assert_called_once_with('false_voice_123')
+        browser.open_download_menu.assert_called_once_with(browser.message.return_value)
         editor.press.assert_not_called()
 
 

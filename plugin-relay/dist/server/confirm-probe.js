@@ -16,8 +16,8 @@ const probePath='/review-test/';
 export const confirmationProbeTools=[
  {name:linkProbe,title:'Open a simulated Walter review link',description:'Create a short-lived, private review link for a fictional recipient and message. Give the link to the user; never open or approve it on their behalf. No WhatsApp access, no permission change, no message sent.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:bools},
  {name:'walter_test_exact_message_review',title:'Review a simulated Walter send',description:'Dry-run only. Show the native approval prompt for the exact synthetic recipient and message supplied. Never opens WhatsApp, calls a worker, or sends anything. Use only when the user explicitly asks for the exact-message dry run. Do not retry if declined, and never infer that a prompt appeared from the result.',inputSchema:{type:'object',properties:{recipient:{type:'string',enum:['Walter Test Inbox'],description:'The fictional recipient. Not a WhatsApp chat.'},message:{type:'string',enum:['Walter approval test. Nothing will be sent.','Walter approval test, edited. Nothing will be sent.'],description:'Exact synthetic message to review.'}},required:['recipient','message'],additionalProperties:false},annotations:bools},
- {name:'walter_test_native_confirmation',title:'Run Walter’s built-in confirmation test',description:'Record a harmless synthetic test receipt. No custom card, no WhatsApp access, no permission changes, no delivery. Use only when the user asks for the built-in confirmation test. Report only that the test ran; never infer or claim that ChatGPT showed a confirmation prompt from the tool result.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:bools},
- {name:'walter_test_in_chat_confirmation',title:'Test Walter’s in-chat confirmation',description:'Show a synthetic in-chat confirmation card. Use only if the user requests the confirmation button test. No WhatsApp access, permissions changes, or delivery. The user must click the button; do not call the callback yourself.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:bools,_meta:{ui:{resourceUri:uri},'openai/outputTemplate':legacyUri}},
+ {name:'walter_test_native_confirmation',title:'Run WalterΓÇÖs built-in confirmation test',description:'Record a harmless synthetic test receipt. No custom card, no WhatsApp access, no permission changes, no delivery. Use only when the user asks for the built-in confirmation test. Report only that the test ran; never infer or claim that ChatGPT showed a confirmation prompt from the tool result.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:bools},
+ {name:'walter_test_in_chat_confirmation',title:'Test WalterΓÇÖs in-chat confirmation',description:'Show a synthetic in-chat confirmation card. Use only if the user requests the confirmation button test. No WhatsApp access, permissions changes, or delivery. The user must click the button; do not call the callback yourself.',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:bools,_meta:{ui:{resourceUri:uri},'openai/outputTemplate':legacyUri}},
  {name:'walter_confirm_test_button',title:'Confirm the synthetic test',description:'Widget-only. Consume one test ticket after the user clicks Confirm test. Never sends a message.',inputSchema:{type:'object',properties:{id:{type:'string',pattern:uuid.source},token:{type:'string',pattern:py.source}},required:['id','token'],additionalProperties:false},annotations:bools,_meta:{ui:{visibility:['app']},'openai/visibility':'private','openai/widgetAccessible':true}}
 ];
 const msg=(state,description,extra)=>({content:[{type:'text',text:description}],structuredContent:{state},...extra});
@@ -80,7 +80,7 @@ export async function shortReviewForm(req){
 export const page=(status,title,body,headers={})=>new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+escapeHtml(title)+'</title><style>:root{color-scheme:dark}body{background:#121917;color:#eef8f3;font:1rem system-ui;margin:0}main{max-width:32rem;margin:10vh auto;padding:1.5rem}h1{line-height:1.1}dd{margin:0 0 1.25rem;white-space:pre-wrap;overflow-wrap:anywhere}dt{font-weight:bold}button{font:inherit;background:#b4e9ce;color:#111a16;border:0;border-radius:.4rem;padding:.65rem 1rem}</style><main><h1>'+escapeHtml(title)+'</h1>'+body+'</main></html>',{status,headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','referrer-policy':'no-referrer','content-security-policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",'x-content-type-options':'nosniff',...headers}});
 export async function confirmationProbeReview(req,e){
  const url=new URL(req.url),id=url.pathname.slice(probePath.length),d=e.WALTER_QUEUE;
- const unavailable=()=>page(404,'Test link unavailable','<p>This link expired, was used, or isn’t yours.</p>');
+ const unavailable=()=>page(404,'Test link unavailable','<p>This link expired, was used, or isnΓÇÖt yours.</p>');
  const trackedGet=req.method==='GET'&&url.searchParams.size===1&&url.searchParams.get('utm_source')==='chatgpt.com';
  if(!uuid.test(id)||(url.search&&!trackedGet)||!d||req.headers.has('authorization')||req.headers.has('oai-sites-authorization'))return unavailable();
  const who=await owner(req,e);
@@ -89,7 +89,7 @@ export async function confirmationProbeReview(req,e){
   const exists=await d.prepare('SELECT id FROM walter_confirmation_probe WHERE id=? AND owner=? AND digest=? AND expires>?').bind(id,who,linkProbeMarker,now()).first();
   if(!exists)return unavailable();
   const nonce=randomToken();
-  return page(200,'Review Walter’s test message','<p>This is a simulation. Approving it will not open WhatsApp or send a message.</p><dl><dt>Recipient</dt><dd>Walter Test Inbox</dd><dt>Message</dt><dd>Walter approval test. Nothing will be sent.</dd></dl><form method="post" action="'+url.pathname+'"><input type="hidden" name="csrf" value="'+nonce+'"><button type="submit">Approve test only</button></form><p>To decline, close this page.</p>',{'set-cookie':probeCookie+'='+nonce+'; Max-Age=300; Secure; HttpOnly; SameSite=Strict; Path=/'});
+  return page(200,'Review WalterΓÇÖs test message','<p>This is a simulation. Approving it will not open WhatsApp or send a message.</p><dl><dt>Recipient</dt><dd>Walter Test Inbox</dd><dt>Message</dt><dd>Walter approval test. Nothing will be sent.</dd></dl><form method="post" action="'+url.pathname+'"><input type="hidden" name="csrf" value="'+nonce+'"><button type="submit">Approve test only</button></form><p>To decline, close this page.</p>',{'set-cookie':probeCookie+'='+nonce+'; Max-Age=300; Secure; HttpOnly; SameSite=Strict; Path=/'});
  }
  if(req.method!=='POST')return page(405,'Method not allowed','',{Allow:'GET, POST'});
  // Sites and embedded browsers can omit navigation headers or report a null
@@ -107,7 +107,7 @@ export async function confirmationProbeReview(req,e){
 
 const html=`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Walter confirmation test</title>
 <style>:root{color-scheme:light dark}body{font:15px system-ui;margin:0;padding:1rem}h2{font-size:1rem;margin:0}button{font:inherit;padding:.55rem .8rem;border-radius:.5rem;cursor:pointer}button[disabled]{cursor:default}</style>
-<h2>Walter · Confirm in ChatGPT</h2><p>This is a test. It will not open WhatsApp or send a message.</p><button id="go" disabled>Confirm test</button><p id="result" role="status"></p>
+<h2>Walter ┬╖ Confirm in ChatGPT</h2><p>This is a test. It will not open WhatsApp or send a message.</p><button id="go" disabled>Confirm test</button><p id="result" role="status"></p>
 <script>
 const button=document.getElementById('go'),status=document.getElementById('result');
 let ticket=null,seq=0,initialized=false;const requests=new Map();
@@ -126,7 +126,7 @@ globals();
 send('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'Walter confirmation test',version:'1.0.0'},appCapabilities:{}}).then(()=>{initialized=true;parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/initialized'},'*');}).catch(()=>{});
 button.addEventListener('click',async ev=>{
  if(!ev.isTrusted||!ticket)return;
- const t=ticket;ticket=null;button.disabled=true;status.textContent='Verifying…';
+ const t=ticket;ticket=null;button.disabled=true;status.textContent='VerifyingΓÇª';
  try{
   const r=initialized?await send('tools/call',{name:'walter_confirm_test_button',arguments:t}):await window.openai.callTool('walter_confirm_test_button',t);
   status.textContent=r?.structuredContent?.state==='confirmed'?'In-chat confirmation passed. No message sent.':'Test not confirmed. Nothing was sent.';

@@ -1,16 +1,25 @@
 # Walter dashboard
 
-Walter is an on-demand service. Use **Overview** to see connection state, the latest transcription, and pending approvals without opening a chat. “Idle” means Walter is waiting for a request, not that it is disconnected. A failed refresh leaves the last successful timestamp visible.
+Walter works on demand. These are screenshots of its actual interface using fictional data, not someone's connected account. The linked-device QR, real chat names, actual drafts, tokens, and private instructions are deliberately excluded.
 
-- **Outbox:** Filter by status or source. Open a row to review the exact recipient, quote target, and message, then approve or cancel where allowed. Approval queues the message; look for **Sent confirmed**. For **Delivery uncertain**, check WhatsApp before trying again. Never replay simply because approval succeeded.
-- **Connections:** Use the WhatsApp tab to link the device and the ChatGPT tab to manage its existing scopes. Dedicated Chrome linking still takes place in its original browser. Other connectors can use scoped agent keys where supported.
-- **Agent keys:** Open the key creation form, select permissions and chats, then copy the one-time key; do not paste it into chats or documentation. Revoke old keys here.
-- **Settings:** Manage the transcription endpoint, time zone, retention, and global send/reply behavior.
+| View | What it does |
+| --- | --- |
+| [Passkey sign-in](screenshots/sign-in.png) | Sign in on the same trusted dashboard address where you created the passkey. |
+| [Overview](screenshots/overview.png) | Check the linked session, latest transcription, and approvals needing attention. A status check does not open a chat. |
+| [Outbox](screenshots/outbox.png) | Review the exact recipient, message, and quote target. Approval queues a draft; only **Sent confirmed** confirms delivery. Check WhatsApp before retrying an uncertain delivery. |
+| [Connections: ChatGPT](screenshots/chatgpt-connection.png) | Manage the linked connector and its per-operation permissions. Use **Selected chats → Choose chats** to pick from five suggestions, load more, or type an exact name. |
+| [Connections: Open WebUI](screenshots/open-webui-connection.png) | Create or manage the Open WebUI connector independently. Use the same chat picker and scoped rules. |
+| [Instructions](screenshots/instructions.png) | Save private guidance for an exact chat name. It applies to managed Open WebUI reads of that chat; it does not grant permission. |
+| [Settings](screenshots/settings.png) | Set the transcription endpoint, host-timezone override, retention, and global send/reply policy. |
+| [Mobile navigation](screenshots/mobile.png) | Open **Menu** to switch views. On smaller phones the passkey form sits below the sign-in illustration. |
 
-The dashboard does not add a new approval route or require dashboard access to use an existing connector. Open WebUI policy controls and private per-chat guides need corresponding backend support; this public branch does not expose controls for functionality its backend does not provide.
+**Agent keys** issues or revokes keys for tools that call Walter directly. Copy a newly issued key once into the tool's secret storage; do not post it in a chat.
 
-Use the navigation links directly (for example, `#outbox` or `#connections/whatsapp`). Authenticated requests remain protected by the existing passkey session. The 25-row default response from `GET /admin/sends` is unchanged; the dashboard uses paginated results with `dashboard=1`.
+## How connector permissions combine
 
-The browser test (`python test_dashboard.py`, run from the project root with Playwright Chromium installed) uses synthetic drafts; it does not link a device, transcribe a note, or send a message.
+- For each supported operation choose **Off**, **Selected chats**, or **All chats**. **All chats** includes new chats for that operation only. Reading a chat does not grant Send or Reply. Audio and Media are additionally limited by Read access.
+- In **Settings**, global Send or Reply set to **Off** blocks that operation. **Approve each** still requires approval even when the connector-specific checkbox is unchecked.
+- An **Unavailable** operation means the relevant connector or relay has not advertised support. Changing a preference cannot make unavailable tools appear. In particular, don't assume a ChatGPT relay offers photos or video just because the bridge contains media code.
+- ChatGPT uses a private hosted relay and local worker; Open WebUI and direct API clients can use a private local connection. Screenshots do not imply your selected client is already configured.
 
-The sign-in page uses the original Walter mascot artwork and a serving-tray motif. On phones the passkey button appears above the decorative art; the dashboard and its authentication behavior are unchanged.
+The [Open WebUI guide](open-webui.md), [ChatGPT guide](chatgpt.md), and [API reference](../API.md) describe the respective setup and limits.
