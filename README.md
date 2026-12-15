@@ -77,7 +77,7 @@ Text-only imports in the configured ChatGPT connector can fetch the latest 1–5
 
 ## Send and reply from ChatGPT (optional)
 
-Configure the [private relay and worker](plugin-relay/README.md#optional-chatgpt-send-and-reply-drafts) before enabling writes. In the Walter dashboard, enable the desired operation under **On-demand settings** and issue a dedicated **ChatGPT write key**. **Send** starts a new message; **Reply** quotes a verified message in the same chat. They’re separate grants for explicitly named chats. **All chats** is a read scope, not permission to write. Keep the keys on your host, not in ChatGPT or Git.
+Configure the [private relay and worker](plugin-relay/README.md#optional-chatgpt-send-and-reply-drafts) before enabling writes. In the Walter dashboard, enable the desired operation under **Settings → Sending** and issue a dedicated **ChatGPT write key**. **Send** starts a new message; **Reply** quotes a verified message in the same chat. They’re separate grants for explicitly named chats. **All chats** is a read scope, not permission to write. Keep the keys on your host, not in ChatGPT or Git.
 
 1. Ask for a draft in a plain-text code block and edit it in ChatGPT. Ask for transcription separately if you need the voice note’s contents.
 2. Ask Walter to prepare the final text for approval. For a quoted reply, it can look up the voice note’s message reference without fetching the audio.
@@ -90,12 +90,16 @@ Configure the [private relay and worker](plugin-relay/README.md#optional-chatgpt
 - **Dashboard won’t open:** Make sure Docker is running, then run `docker compose ps` from the Walter folder to check the bridge. If 8790 is already in use, set `BRIDGE_PORT` and the matching `WA_BASE_URL` in `.env` **before** creating your passkey.
 - **QR pairing or downloading fails:** Show a fresh QR and use WhatsApp’s **Linked devices** scanner. If a voice note has no available download, Walter reports that instead of playing it or substituting another note.
 - **Transcription fails:** Check the HTTPS address, Gradio API name, and network access from the Walter container. For a private CA, set `ASR_CA_HOST` to the exact service hostname and install its trusted CA certificate as `/data/asr-ca.pem` in Walter’s private Docker volume.
-- **Message time is wrong:** In **On-demand settings → Message timezone override**, choose an IANA timezone such as `America/New_York`. Blank uses the host zone supplied at startup. The Windows launcher detects it; on Linux set `TZ` or `WA_HOST_TIMEZONE` before starting Compose. An unconfigured container falls back to UTC. The legacy external Chrome helper uses Windows time and does not support the override.
+- **Message time is wrong:** In **Settings → Time & retention → Message timezone override**, choose an IANA timezone such as `America/New_York`. Blank uses the host zone supplied at startup. The Windows launcher detects it; on Linux set `TZ` or `WA_HOST_TIMEZONE` before starting Compose. An unconfigured container falls back to UTC. The legacy external Chrome helper uses Windows time and does not support the override.
 - **Upgrading:** Keep the same folder (or Compose project name), settings, browser mode, Docker volume and dashboard address. Update the files and rerun your original startup command. Don’t use `docker compose down -v` for a normal restart or upgrade: it deletes stored data.
 
 Walter works on demand. It doesn’t need a watchdog or inbox polling, but your computer and Docker must be running to answer a request. Keep the dashboard on localhost or behind an authenticated private HTTPS/VPN connection. Never publish the Docker port directly.
 
 [Character sheet](docs/art/Walter-mascot-character-sheet.png) · [Contributing and release privacy](docs/release-privacy.md)
+
+## Dashboard
+
+The [dashboard guide](docs/dashboard.md) covers device linking, connector access, agent keys, and how to tell a queued draft from a confirmed send.
 
 ## Open WebUI
 
