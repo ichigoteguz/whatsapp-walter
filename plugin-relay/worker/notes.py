@@ -1,4 +1,4 @@
-import base64, hashlib, io, json, os, re, ssl, sys, tempfile, unicodedata, time
+import base64, io, json, math, os, re, ssl, subprocess, sys, tempfile, unicodedata, time
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from urllib.parse import urlparse
@@ -10,6 +10,30 @@ DISPLAY=os.environ.get('WALTER_CHAT_NAME','').strip()
 
 def normalized(s):
     return ''.join(c for c in unicodedata.normalize('NFD',s.casefold()) if not unicodedata.combining(c))
+
+def measured_duration(path):
+    if path is None:
+        return None
+    try:
+        probe=subprocess.run(
+            ['ffprobe','-v','error','-protocol_whitelist','file',
+             '-format_whitelist','ogg,mp3,mov,wav,matroska,aac','-select_streams','a:0',
+             '-show_entries','stream=duration:format=duration','-of','json',str(path)],
+            check=True,capture_output=True,timeout=1)
+        info=json.loads(probe.stdout)
+        if not info.get('streams'):
+            return None
+        first=info['streams'][0]
+        for value in (first.get('duration'), info.get('format',{}).get('duration')):
+            try:
+                seconds=float(value)
+                if math.isfinite(seconds) and seconds>=0:
+                    return seconds
+            except (TypeError,ValueError):
+                pass
+    except (OSError,ValueError,subprocess.SubprocessError):
+        pass
+    return None
 
 def fit_batch(value):
     # Keep complete transcripts and whole text messages. An oversized result
@@ -83,12 +107,8 @@ def _go(anchor, single=False, metadata=False, count=None, text_count=None):
         with tempfile.TemporaryDirectory(dir=P) as folder:
             failure='message_not_verified'
             opened=True
-            if single:
-                raw_id,path=browser.latest_incoming_voice(DISPLAY,Path(folder)/'note')
-                mid='walter-msg:'+hashlib.sha256((DISPLAY+'\0'+raw_id).encode()).hexdigest()
-                slots=[{'message_id':mid,'path':path,'source_id':raw_id}]
-            elif count is not None:
-                batch=browser.latest_voice_batch(DISPLAY,count,Path(folder),DISPLAY)
+            if single or count is not None:
+                batch=browser.latest_voice_batch(DISPLAY,1 if single else count,Path(folder),DISPLAY)
                 slots=batch['slots']
             else:
                 slots=browser.voice_pair(DISPLAY,anchor.removeprefix('walter-msg:') if anchor else None,Path(folder),DISPLAY)
@@ -96,11 +116,15 @@ def _go(anchor, single=False, metadata=False, count=None, text_count=None):
                 for slot in slots:
                     store_voice_reply_ref(DISPLAY,slot.get('source_id'),slot['message_id'])
             notes=[{'position':i+1,'message_id':slot['message_id'],
-                    **({'sent_at':slot['sent_at']} if 'sent_at' in slot else {}),
+                    **{k:slot[k] for k in ('sent_at','sent_date','sent_timezone') if k in slot},
                     'state':'transcription_failed' if slot['path'] is not None else 'download_failed',
                     **({'failure_reason':slot.get('failure_reason','download_unavailable')} if slot['path'] is None else {})}
                    for i,slot in enumerate(slots)]
             jobs=[]
+            for slot,note in zip(slots,notes):
+                duration=measured_duration(slot['path'])
+                if duration is not None:
+                    note['duration_seconds']=duration
             if any(slot['path'] is not None for slot in slots):
                 record_hosted_transcription('hosted_transcribing')
                 try:
@@ -123,7 +147,7 @@ def _go(anchor, single=False, metadata=False, count=None, text_count=None):
             if single:
                 if notes[0]['state']!='transcribed':
                     return {'failure':'transcription_failed','opened':True}
-                return {'verified':True,'chat':DISPLAY,'opened':True,'message_id':notes[0]['message_id'],'transcript':notes[0]['transcript']}
+                return {'verified':True,'chat':DISPLAY,'opened':True,**{k:notes[0][k] for k in ('message_id','transcript','sent_at','sent_date','sent_timezone','duration_seconds') if k in notes[0]}}
             result={'verified':True,'chat':DISPLAY,'opened':True,'notes':notes}
             if count is not None:
                 result.update(context=batch['context'],context_truncated=batch['context_truncated'])

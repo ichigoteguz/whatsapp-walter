@@ -181,7 +181,20 @@ class HostBrowser:
     @staticmethod
     def _sent_at(x):
         stamp=x.get('sent_at')
-        return {'sent_at':stamp} if isinstance(stamp,str) and 0<len(stamp)<=120 and stamp.isprintable() else {}
+        if not isinstance(stamp,str) or not 0<len(stamp)<=120 or not stamp.isprintable():
+            return {}
+        fields={'sent_at':stamp}
+        date=x.get('sent_date')
+        zone=x.get('sent_timezone')
+        if isinstance(date,str) and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}',date):
+            from datetime import date as calendar_date
+            try:
+                fields['sent_date']=calendar_date.fromisoformat(date).isoformat()
+            except ValueError:
+                pass
+        if isinstance(zone,str) and len(zone)<=80 and re.fullmatch(r'[A-Za-z0-9_+\-]+(?:/[A-Za-z0-9_+\-]+)*',zone):
+            fields['sent_timezone']=zone
+        return fields
 
     @staticmethod
     def _voice_identity(x,canonical):

@@ -1,5 +1,7 @@
 # Private Walter MCP relay
 
+For transcription, use the batch tool for 1–20 recent incoming voice notes (note_count: 1 for the latest alone). It returns notes oldest first with sent_at, sent_date, sent_timezone, and duration_seconds when available. The timezone is the WhatsApp display timezone, not the sender timezone. A clock time may be available without a reliable date; unavailable fields are omitted, never guessed from retrieval time. Older single/pair tools are not shown in the current connector. Cached calls without an anchor route through batch; an anchored legacy call cannot silently select different notes.
+
 This is a portable, single-owner reference for reproducing the private ChatGPT integration. The deployed pilot/daily instance has separate configuration and credentials. Keep this Site owner-private; the relay grants no browser or inbox-monitoring tools, and send/reply are off by default.
 
 ## Deploy
