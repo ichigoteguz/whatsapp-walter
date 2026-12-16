@@ -3,6 +3,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 BRIDGE_DATA=/data
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && install -d -o pwuser -g pwuser -m 0700 /data
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 ARG INSTALL_CHROME=0
 RUN if [ "$INSTALL_CHROME" = "1" ]; then \
       apt-get update && \

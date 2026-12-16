@@ -1,3 +1,4 @@
+import handler from '../dist/server/index.js';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
@@ -7,6 +8,7 @@ sqlite.exec(readFileSync(new URL('../drizzle/0001_walter_live.sql',import.meta.u
 sqlite.exec(readFileSync(new URL('../drizzle/0002_walter_batch.sql',import.meta.url),'utf8'));
 sqlite.exec(readFileSync(new URL('../drizzle/0003_walter_presence.sql',import.meta.url),'utf8'));
 sqlite.exec(readFileSync(new URL('../drizzle/0004_walter_chat_scope.sql',import.meta.url),'utf8'));
+sqlite.exec(readFileSync(new URL('../drizzle/0100_walter_transcription_audit.sql',import.meta.url),'utf8'));
 const d={prepare(sql){const q=sqlite.prepare(sql);return {bind(...a){return {first:async()=>q.get(...a),run:async()=>q.run(...a)}}}}};
 const worker='1'.repeat(64);
 const digest=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(worker))).toString('hex');
@@ -202,14 +204,36 @@ assert.equal(ref.source.message_id,mid('a'));
 assert.equal(ref.source.sent_at,'9:47 PM');
 assert.equal(ref.source.reply_reference_available,true);
 assert.equal(ref.transcript,undefined);
+const rpc=async(method,params)=>{
+ const req=new Request(scopedReq.url,{method:'POST',headers:scopedReq.headers,body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
+ const mcpReq=new Request(new URL('/mcp',req.url),{method:req.method,headers:req.headers,body:await req.text()});
+ return (await (await handler.fetch(mcpReq,extended)).json()).result;
+};
+const menu=(await rpc('tools/list')).tools.map(t=>t.name);
+assert(menu.includes('request_walter_voice_batch'));
+assert(!menu.includes('request_walter_voice_note')&&!menu.includes('request_walter_voice_pair'));
+const singleArgs={chat:'Fixture A',allow_read_receipt:true};
+assert((await rpc('tools/call',{name:'request_walter_voice_note',arguments:{chat:'Fixture A'}})).isError);
+assert((await rpc('tools/call',{name:'request_walter_voice_pair',arguments:{...singleArgs,after_message_id:mid('a')}})).isError);
+const singleJob=(await rpc('tools/call',{name:'request_walter_voice_note',arguments:singleArgs})).structuredContent;
+const sameJob=(await rpc('tools/call',{name:'request_walter_voice_batch',arguments:{...singleArgs,note_count:1}})).structuredContent;
+assert.equal(sameJob.job_id,singleJob.job_id);
+const singleClaim=await (await exRoute('claim')).json();
+assert.equal(singleClaim.note_count,1);
+assert.equal(singleClaim.selection,'latest_voice_batch');
+const singleNote={position:1,message_id:mid('b'),state:'transcribed',transcript:'Synthetic one-note fixture',sent_at:'9:48 PM',sent_date:'2028-02-29',sent_timezone:'America/New_York',duration_seconds:4.125};
+assert.equal((await exRoute('complete',{...singleClaim,verified:true,notes:[singleNote],context:[]})).status,200);
+const singleResult=(await rpc('tools/call',{name:'get_walter_live_note',arguments:{job_id:singleJob.job_id}})).structuredContent;
+assert.deepEqual(singleResult.notes,[singleNote]);
+assert.equal(singleResult.debug,undefined);
 const countJob=(await voiceAsk('voice_batch',{note_count:4})).structuredContent;
 const countClaim=await (await exRoute('claim')).json();
 assert.equal(countClaim.selection,'latest_voice_batch');
 assert.equal(countClaim.note_count,4);
 const fixture={
  ...countClaim,verified:true,notes:[
-  {position:1,message_id:mid('a'),state:'transcribed',transcript:'Fixture one',sent_at:'9:00 AM'},
-  {position:2,message_id:mid('b'),state:'download_failed',transcript:'Must not leak'},
+  {position:1,message_id:mid('a'),state:'transcribed',transcript:'Fixture one',sent_at:'9:00 AM',sent_date:'2028-02-29',sent_timezone:'America/New_York',duration_seconds:3.5},
+  {position:2,message_id:mid('b'),state:'download_failed',transcript:'Must not leak',sent_date:'2027-02-29',sent_timezone:'Invalid/Zone',duration_seconds:-1},
   {position:3,message_id:mid('c'),state:'transcribed',transcript:'Fixture three',sent_at:'10:00 AM'}
  ],context:[
   {after_note_position:1,direction:'outgoing',text:'Fixture outbound',sent_at:'9:15 AM'},
@@ -225,6 +249,10 @@ assert.equal(batchResult.partial,true);
 assert.equal(batchResult.notes[1].transcript,undefined);
 assert.deepEqual(batchResult.context,fixture.context);
 assert.equal(batchResult.notes[0].sent_at,'9:00 AM');
+assert.equal(batchResult.notes[0].duration_seconds,3.5);
+assert.equal(batchResult.notes[1].sent_date,undefined);
+assert.equal(batchResult.notes[1].sent_timezone,undefined);
+assert.equal(batchResult.notes[1].duration_seconds,undefined);
 assert.equal(batchResult.debug,undefined);
 console.log('Passed metadata-only reply targeting, bounded batch size, sent times, chronological context, and partial batches.');
 

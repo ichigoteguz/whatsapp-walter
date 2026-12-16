@@ -24,7 +24,9 @@ test('records only authenticated transcription lifecycle, without content, after
  await call('request_walter_voice_note',{chat:'Synthetic Chat',allow_read_receipt:true});
  const job=await (await route('claim')).json();
  assert.ok(job.job_id);
- assert.equal((await route('complete',{job_id:job.job_id,claim:job.claim,target:job.target,chat:'Synthetic Chat',verified:true,message_id:'walter-msg:'+'a'.repeat(64),transcript:'Synthetic Voice Content'})).status,200);
+ assert.equal(job.selection,'latest_voice_batch');
+ assert.equal(job.note_count,1);
+ assert.equal((await route('complete',{job_id:job.job_id,claim:job.claim,target:job.target,chat:'Synthetic Chat',verified:true,selection:job.selection,notes:[{position:1,message_id:'walter-msg:'+'a'.repeat(64),state:'transcribed',transcript:'Synthetic Voice Content'}],context:[]})).status,200);
  await call('get_walter_live_note',{job_id:job.job_id});
  db.prepare('DELETE FROM walter_live_note_jobs').run();
  assert.deepEqual(events().map(v=>v.phase),['received','received','accepted','claimed','completed','result_served']);

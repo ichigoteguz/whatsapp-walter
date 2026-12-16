@@ -805,13 +805,13 @@ class TextImport(unittest.TestCase):
                 b.voice=Mock()
                 b.download_message_media=Mock()
                 self.assertEqual(b.latest_text_messages('Fixture',2),{
-                    'messages':[{'text':'Plain reply','direction':'outgoing','sent_at':'9:33 AM, 12/9/2026'},
+                    'messages':[{'text':'Plain reply','direction':'outgoing','sent_at':'9:33 AM'},
                                 {'text':'Recent plain text','direction':'unknown','sent_at':'9:34'}],
                     'truncated':False})
                 b.timezone_id='America/New_York'
                 stamped=b.latest_text_messages('Fixture',2)['messages']
                 self.assertEqual([m['sent_at'] for m in stamped],
-                    ['9:33 AM, 12/9/2026 (America/New_York)','9:34 (America/New_York)'])
+                    ['9:33 AM (America/New_York)','9:34 (America/New_York)'])
                 b.voice.assert_not_called()
                 b.download_message_media.assert_not_called()
             finally:
@@ -830,7 +830,7 @@ class ExplicitVoiceSelection(unittest.TestCase):
             b.pilot_window=Mock(return_value=older)
             b.message=Mock()
             b.voice=Mock()
-            b.voice_selection_details=Mock(return_value={'timestamps':['9:34 AM']})
+            b.voice_selection_details=Mock(return_value={'timestamps':[{'sent_at':'9:34 AM'}]})
             target=b.latest_voice_target('Fixture','Fixture')
             self.assertEqual(target['source_id'],'c')
             self.assertEqual(target['sent_at'],'9:34 AM')
@@ -852,19 +852,19 @@ class ExplicitVoiceSelection(unittest.TestCase):
                 b.page=chromium.new_page()
                 b.page.set_content("""<div id=main><header>Fixture</header>
                     <div data-id=false_before><span class=selectable-text>Exclude before</span></div>
-                    <div data-id=false_1 data-pre-plain-text='[9:31 AM, 12/9/2026] Test Person:'><button aria-label='Play voice message'>Play</button></div>
+                    <div data-id=false_1 data-pre-plain-text='[9:31 AM, 12/19/2026] Test Person:'><button aria-label='Play voice message'>Play</button></div>
                     <div data-id=true_t1 data-pre-plain-text='[9:32, 12/9/2026] Test Sender:'><span class=selectable-text>First text</span>
-                      <div data-testid=quoted-message><span class=selectable-text>Do not include quote</span></div></div>
+                      <div data-testid=quoted-message><span class=selectable-text data-pre-plain-text="[10:11 AM, 1/22/2026] Quote:">Do not include quote</span></div></div>
                     <div data-id=false_t2><span class=selectable-text>Second text</span><span data-testid=msg-time>9:33</span></div>
                     <div data-id=Opaque0003><span class=selectable-text>Grouped text</span></div>
                     <div data-id=false_2><button aria-label='Download voice message'>Download</button><div data-testid=msg-meta><span>9:34 AM</span></div></div>
                     <div data-id=false_after><span class=selectable-text>Exclude after</span></div></div>""")
                 one=b.voice_selection_details('Fixture',['false_2'])
-                self.assertEqual(one,{'timestamps':['9:34 AM'],'context':[],'context_truncated':False})
+                self.assertEqual(one,{'timestamps':[{'sent_at':'9:34 AM'}],'context':[],'context_truncated':False})
                 both=b.voice_selection_details('Fixture',['false_1','false_2'],True)
-                self.assertEqual(both['timestamps'],['9:31 AM, 12/9/2026','9:34 AM'])
+                self.assertEqual(both['timestamps'],[{'sent_at':'9:31 AM, 12/19/2026','sent_date':'2026-12-19'},{'sent_at':'9:34 AM'}])
                 self.assertEqual(both['context'],[
-                    {'after_note_position':1,'text':'First text','direction':'outgoing','sent_at':'9:32, 12/9/2026'},
+                    {'after_note_position':1,'text':'First text','direction':'outgoing','sent_at':'9:32'},
                     {'after_note_position':1,'text':'Second text','direction':'incoming','sent_at':'9:33'},
                     {'after_note_position':1,'text':'Grouped text','direction':'unknown'}])
                 self.assertFalse(both['context_truncated'])

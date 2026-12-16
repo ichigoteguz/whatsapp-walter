@@ -33,6 +33,39 @@ class SendUIError(UIError):
         super().__init__(message)
         self.stage = stage
 
+
+def verified_sent_fields(stamp, zone):
+    """Use only the verified message row's clock; never guess an ambiguous date."""
+    import datetime
+    if not isinstance(stamp,str):
+        return {}
+    clock=re.search(r'(?<!\d)(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\s*[AP]M)?(?!\d)',stamp,re.I)
+    if not clock:
+        return {}
+    date=re.search(r'(?<!\d)(\d{1,4})[./-](\d{1,2})[./-](\d{1,4})(?!\d)',stamp)
+    fields={'sent_at':clock[0]}
+    if date:
+        a,b,c=map(int,date.groups())
+        y=m=d=None
+        if len(date[1])==4:
+            y,m,d=a,b,c
+        elif len(date[3])==4:
+            y=c
+            if a>12 or a==b:
+                d,m=a,b
+            elif b>12:
+                m,d=a,b
+        if None not in (y,m,d):
+            try:
+                fields['sent_date']=datetime.date(y,m,d).isoformat()
+                fields['sent_at']=stamp
+            except ValueError:
+                pass
+    if zone:
+        fields['sent_timezone']=zone  # WhatsApp's local display timezone, not the sender's timezone.
+        fields['sent_at']+=f' ({zone})'
+    return fields
+
 class Browser:
     def __init__(self, data, *, profile=None, chrome=False, container_channel=None):
         self.data = data
@@ -979,7 +1012,7 @@ class Browser:
           if(notes.some(n=>rows.filter(r=>rowid(r)===n).length!==1)) return null;
           const idx=notes.map(n=>rows.findIndex(r=>rowid(r)===n));
           if(idx.some((x,i)=>i>0&&idx[i-1]>=x)) return null;
-          const excluded='[data-testid*="quoted" i],[data-testid*="reply-preview" i]';
+          const excluded='[data-testid*="quoted" i],[data-testid*="reply-preview" i],[data-testid*="quoted-message" i]';
           const present=e=>e.getClientRects().length&&!e.closest(excluded);
           const clock=/(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\s*[AP]M)?/i;
           const clockOnly=new RegExp('^'+clock.source+'$','i');
@@ -1056,14 +1089,13 @@ class Browser:
         if details is None:
             raise UIError('Voice message identity could not be verified')
         if self.timezone_id:
-            def with_zone(stamp):
-                if not stamp: return stamp
-                shown=f'{stamp} ({self.timezone_id})'
-                return shown if len(shown)<=120 else stamp
-            if 'timestamps' in details:
-                details['timestamps']=[with_zone(stamp) for stamp in details['timestamps']]
-            for entry in details.get('messages',[])+details.get('context',[]):
-                if 'sent_at' in entry: entry['sent_at']=with_zone(entry['sent_at'])
+            zone=self.timezone_id
+        else:
+            zone=None
+        if 'timestamps' in details:
+            details['timestamps']=[verified_sent_fields(stamp,zone) for stamp in details['timestamps']]
+        for entry in details.get('messages',[])+details.get('context',[]):
+            entry.update(verified_sent_fields(entry.pop('sent_at',None),zone))
         return details
 
     def latest_text_messages(self,name,count):
@@ -1097,15 +1129,14 @@ class Browser:
         self.message(source)
         details=self.voice_selection_details(name,notes)
         return {'source_id':source,'message_id':'walter-msg:'+hashlib.sha256((canonical+'\0'+source).encode()).hexdigest(),
-                **({'sent_at':details['timestamps'][0]} if details['timestamps'][0] else {})}
+                **details['timestamps'][0]}
 
     def latest_voice_batch(self,name,count,where,canonical):
         rows,notes=self.latest_voice_selection(name,count,canonical)
         details=self.voice_selection_details(name,notes,include_context=True)
         slots=self.download_pilot_slots(name,canonical,notes,where,deadline=time.monotonic()+72)
-        for slot,stamp in zip(slots,details['timestamps']):
-            if stamp:
-                slot['sent_at']=stamp
+        for slot,fields in zip(slots,details['timestamps']):
+            slot.update(fields)
         return {'slots':slots,'context':details['context'],'context_truncated':details['context_truncated']}
 
     def voice_pair(self, name, anchor, where, canonical=None):
