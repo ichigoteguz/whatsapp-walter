@@ -1048,8 +1048,9 @@ class Browser:
             if(!text) return null;
             const id=rowid(row)||'';
             const marker=s=>[...row.querySelectorAll(s)].some(present);
-            const own=id.startsWith('true_')||row.matches('.message-out')||marker('.message-out,[data-icon="tail-out"]');
-            const incoming=id.startsWith('false_')||row.matches('.message-in')||marker('.message-in,[data-icon="tail-in"]');
+            const ancestor=s=>{const e=row.closest(s);return !!e&&root.contains(e)&&present(e);};
+            const own=id.startsWith('true_')||ancestor('.message-out')||marker('.message-out,[data-icon="tail-out"]');
+            const incoming=id.startsWith('false_')||ancestor('.message-in')||marker('.message-in,[data-icon="tail-in"]');
             const sent_at=time(row);
             return {text,direction:own===incoming?'unknown':own?'outgoing':'incoming',...(sent_at?{sent_at}:{})};
           }
