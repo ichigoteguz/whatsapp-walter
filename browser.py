@@ -1036,6 +1036,34 @@ class Browser:
             }
             return exact.size===1?[...exact][0]:undefined;
           }
+          // WhatsApp's message row IDs can carry the chat address. Check only
+          // the chat-address field, not a quoted sender or participant ID.
+          const addresses=new Set(rows.flatMap(r=>{
+            const match=/^(?:true|false)_([^_]+@[^_]+)_/i.exec(rowid(r)||'');
+            return match?[match[1].toLowerCase()]:[];
+          }));
+          const directChat=addresses.size===1 &&
+            /^[0-9]+(?::[0-9]+)?@(?:c\.us|s\.whatsapp\.net|lid)$/i.test([...addresses][0]);
+          function alignedDirection(row,parts){
+            const pane=root.getBoundingClientRect(), rowRect=row.getBoundingClientRect();
+            if(!Number.isFinite(pane.width)||pane.width<200||!rowRect.height) return 'unknown';
+            const lane=rowRect.width>=pane.width*.75?rowRect:pane;
+            const boxes=new Set();
+            if(lane===pane) boxes.add(row);
+            for(const part of parts){
+              for(let p=part.parentElement;p&&p!==row;p=p.parentElement){
+                if(present(p)) boxes.add(p);
+              }
+            }
+            const options=[...boxes].map(el=>el.getBoundingClientRect()).filter(r=>
+              r.height>0&&r.width>=24&&r.width<=lane.width*.92&&
+              r.left>=lane.left-2&&r.right<=lane.right+2).sort((a,b)=>b.width-a.width);
+            if(!options.length) return 'unknown';
+            const bubble=options[0], left=bubble.left-lane.left, right=lane.right-bubble.right;
+            if(Math.min(left,right)>lane.width*.24||Math.abs(left-right)<Math.max(24,lane.width*.11))
+              return 'unknown';
+            return left<right?'incoming':'outgoing';
+          }
           function textMessage(row,textOnly) {
             const media='audio,video,[aria-label*="voice message" i],[data-icon="ptt"],[data-icon*="audio-play"],[data-testid*="media-caption" i]';
             const extra=',[aria-label*="play video" i],[data-icon="video-play"],[data-testid*="image-thumb" i],[data-testid*="video-thumb" i],[data-testid*="sticker" i],[data-testid*="document-thumb" i]';
@@ -1052,7 +1080,11 @@ class Browser:
             const own=id.startsWith('true_')||ancestor('.message-out')||marker('.message-out,[data-icon="tail-out"]');
             const incoming=id.startsWith('false_')||ancestor('.message-in')||marker('.message-in,[data-icon="tail-in"]');
             const sent_at=time(row);
-            return {text,direction:own===incoming?'unknown':own?'outgoing':'incoming',...(sent_at?{sent_at}:{})};
+            // Geometry is only a read-time fallback in an evidenced 1:1 chat.
+            // Conflicting explicit direction markers must never be overridden.
+            const direction=own && incoming ? 'unknown' : own ? 'outgoing' :
+              incoming ? 'incoming' : (directChat ? alignedDirection(row,parts) : 'unknown');
+            return {text,direction,...(sent_at?{sent_at}:{})};
           }
           if(text_count!==null){
             const verified=rows.filter(r=>/^[A-Za-z0-9_@.:+\-]{1,300}$/.test(rowid(r)||''));
