@@ -1,5 +1,6 @@
 """The adapter uses only WhatsApp Web's visible UI. No account protocol or page internals."""
 import re
+import json
 import time
 import hashlib
 import unicodedata
@@ -1059,7 +1060,7 @@ class Browser:
             if(positions.every(({rect})=>rect.height>0) &&
                new Set(positions.map(({rect})=>rect.top)).size===positions.length)
               verified.splice(0,verified.length,...positions.sort((a,b)=>a.rect.top-b.rect.top).map(({el})=>el));
-            const ids=verified.map(rowid), entries=[];
+            const ids=verified.map(rowid), entries=[], message_ids=[];
             if(new Set(ids).size!==ids.length) return null;
             let truncated=false, used=0;
             for(let i=verified.length-1;i>=0&&entries.length<text_count;i--){
@@ -1070,8 +1071,9 @@ class Browser:
               if(used+size>50000){truncated=true;break;}
               used+=size;
               entries.push(m);
+              message_ids.push(ids[i]);
             }
-            return {ids,messages:entries.reverse(),truncated};
+            return {ids,messages:entries.reverse(),message_ids:message_ids.reverse(),truncated};
           }
           const timestamps=idx.map(i=>time(rows[i])||null);
           const context=[];
@@ -1139,7 +1141,27 @@ class Browser:
             candidate=self.voice_selection_details(name,[],text_count=count)
             if candidate['ids'][-len(window['ids']):]!=window['ids']:
                 break
-            window=candidate
+            # Scrolling can unrender the contents of a newer row while
+            # leaving its ID mounted. Keep text already verified in place.
+            by_id=dict(zip(candidate['message_ids'],candidate['messages']))
+            by_id.update(zip(window['message_ids'],window['messages']))
+            message_ids=[]; messages=[]; used=0
+            truncated=window['truncated'] or candidate['truncated']
+            for ident in reversed(candidate['ids']):
+                if ident not in by_id:
+                    continue
+                message=by_id[ident]
+                size=len(json.dumps(message,ensure_ascii=False,separators=(',',':')).encode('utf-8'))
+                if used+size>50000:
+                    truncated=True
+                    break
+                message_ids.append(ident)
+                messages.append(message)
+                used+=size
+                if len(messages)>=count:
+                    break
+            window={'ids':candidate['ids'],'message_ids':message_ids[::-1],
+                    'messages':messages[::-1],'truncated':truncated}
         self.require_chat(name)
         return {k:window[k] for k in ('messages','truncated')}
 
