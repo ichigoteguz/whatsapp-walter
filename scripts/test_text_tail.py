@@ -38,6 +38,20 @@ def main():
         assert [m['text'] for m in result['messages']]==['older','incoming A','incoming B','outgoing'],result
         page.set_content('<main id="main"><header>Fixture Chat</header><div class="message-in"><div data-id="fixture_5"><span class="selectable-text">incoming wrapper</span></div></div></main>')
         assert b.latest_text_messages('Fixture Chat',1)['messages'][0]['direction']=='incoming'
+        def geometry(address):
+            page.set_content(f"""<main id="main" style="width:600px"><header>Fixture Chat</header>
+            <div data-id="true_{address}_anchor"><span class="selectable-text">anchor</span></div>
+            <div data-id="fixture_1" style="display:flex;justify-content:flex-start;padding-inline:40px">
+              <div style="width:260px"><span class="selectable-text">left bubble</span></div></div>
+            <div data-id="fixture_2" style="display:flex;justify-content:flex-end;padding-inline:40px">
+              <div style="width:260px"><span class="selectable-text">right bubble</span></div></div>
+            <div data-id="fixture_3" style="display:flex;justify-content:center">
+              <div style="width:160px"><span class="selectable-text">center bubble</span></div></div>
+            <div data-id="true_{address}_conflict" class="message-in" style="display:flex;justify-content:flex-start">
+              <div style="width:160px"><span class="selectable-text">conflicting markers</span></div></div></main>""")
+            return [x['direction'] for x in b.voice_selection_details('Fixture Chat',[],text_count=5)['messages']]
+        assert geometry('10000001@lid')==['outgoing','incoming','outgoing','unknown','unknown']
+        assert geometry('10000001@g.us')==['outgoing','unknown','unknown','unknown','unknown']
         c.close()
     print('PASS: delayed incoming texts, reverse DOM order, unstable history warning, and paged rows losing rendered text')
 
