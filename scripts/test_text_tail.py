@@ -52,6 +52,19 @@ def main():
             return [x['direction'] for x in b.voice_selection_details('Fixture Chat',[],text_count=5)['messages']]
         assert geometry('10000001@lid')==['outgoing','incoming','outgoing','unknown','unknown']
         assert geometry('10000001@g.us')==['outgoing','unknown','unknown','unknown','unknown']
+        def calibrated(outgoing=True):
+            page.set_content("""<main id="main" style="width:600px"><header>Fixture Chat</header>
+            <div data-id="false_known" style="display:flex;justify-content:flex-start;padding-inline:40px">
+              <div style="width:160px"><span class="selectable-text">known incoming</span></div></div>
+            <div data-id="true_known" style="display:flex;justify-content:flex-end;padding-inline:40px">
+              <div style="width:160px"><span class="selectable-text">known outgoing</span></div></div>
+            <div data-id="fixture_unknown" style="display:flex;justify-content:flex-start;padding-inline:40px">
+              <div style="width:260px"><span class="selectable-text">unknown before fallback</span></div></div></main>""")
+            if not outgoing:
+                page.locator('[data-id="true_known"]').evaluate('e=>e.remove()')
+            return b.voice_selection_details('Fixture Chat',[],text_count=3)['messages'][-1]['direction']
+        assert calibrated()=='incoming'
+        assert calibrated(False)=='unknown'
         c.close()
     print('PASS: delayed incoming texts, reverse DOM order, unstable history warning, and paged rows losing rendered text')
 
