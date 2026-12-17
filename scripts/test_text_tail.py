@@ -36,6 +36,8 @@ def main():
         b.load_older_pilot_rows=load_older
         result=b.latest_text_messages('Fixture Chat',4)
         assert [m['text'] for m in result['messages']]==['older','incoming A','incoming B','outgoing'],result
+        page.set_content('<main id="main"><header>Fixture Chat</header><div class="message-in"><div data-id="fixture_5"><span class="selectable-text">incoming wrapper</span></div></div></main>')
+        assert b.latest_text_messages('Fixture Chat',1)['messages'][0]['direction']=='incoming'
         c.close()
     print('PASS: delayed incoming texts, reverse DOM order, unstable history warning, and paged rows losing rendered text')
 
