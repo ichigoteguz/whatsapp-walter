@@ -1054,6 +1054,11 @@ class Browser:
           }
           if(text_count!==null){
             const verified=rows.filter(r=>/^[A-Za-z0-9_@.:+\-]{1,300}$/.test(rowid(r)||''));
+            // The message pane may render newest-first DOM in reverse flex order.
+            const positions=verified.map(el=>({el,rect:el.getBoundingClientRect()}));
+            if(positions.every(({rect})=>rect.height>0) &&
+               new Set(positions.map(({rect})=>rect.top)).size===positions.length)
+              verified.splice(0,verified.length,...positions.sort((a,b)=>a.rect.top-b.rect.top).map(({el})=>el));
             const ids=verified.map(rowid), entries=[];
             if(new Set(ids).size!==ids.length) return null;
             let truncated=false, used=0;
@@ -1098,18 +1103,33 @@ class Browser:
             entry.update(verified_sent_fields(entry.pop('sent_at',None),zone))
         return details
 
+    def settled_text_tail(self,name,count):
+        """Wait for the latest rendered rows and their text to stop changing."""
+        start=time.monotonic()
+        stable_since=start
+        window=None
+        # A non-empty pane is not proof that the latest history has hydrated.
+        for attempt in range(11):
+            self.move_pilot_history(name,False)
+            current=self.voice_selection_details(name,[],text_count=count)
+            now=time.monotonic()
+            if current!=window:
+                stable_since=now
+            window=current
+            if window['ids'] and now-start>=1.8 and now-stable_since>=1.05 and now-start<=4.5:
+                return window,True
+            if now-start>=4.5 or attempt==10:
+                break
+            self.page.wait_for_timeout(225)
+        return window,False
+
     def latest_text_messages(self,name,count):
         if type(count) is not int or not 1<=count<=50:
             raise UIError('Invalid message count')
         self.open_voice_chat(name)
-        self.move_pilot_history(name,False)
-        window=self.voice_selection_details(name,[],text_count=count)
-        for _ in range(3):
-            if window['ids']:
-                break
-            self.page.wait_for_timeout(450)
-            self.move_pilot_history(name,False)
-            window=self.voice_selection_details(name,[],text_count=count)
+        window, settled=self.settled_text_tail(name,count)
+        if not settled:
+            return {'messages':window['messages'],'truncated':True}
         until=time.monotonic()+7
         for _ in range(9):
             if not window['ids'] or len(window['messages'])>=count or window['truncated'] or time.monotonic()>=until:
