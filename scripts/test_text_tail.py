@@ -22,8 +22,22 @@ def main():
         page.set_content(html)
         page.evaluate("setInterval(()=>document.querySelector('.selectable-text').textContent=String(performance.now()),90)")
         assert b.latest_text_messages('Fixture Chat',1)['truncated']
+        page.goto('about:blank')
+        page.set_content(html)
+        page.locator('#stack').evaluate("(el,incoming)=>el.insertAdjacentHTML('afterbegin',incoming)",incoming)
+        def load_older(_name):
+            page.evaluate("""()=>{
+                const el=document.querySelector('#stack');
+                el.insertAdjacentHTML('afterbegin','<div data-id="true_fixture_0"><span class="selectable-text">older</span></div>');
+                el.querySelector('[data-id="false_fixture_1"] .selectable-text').style.display='none';
+                el.querySelector('[data-id="false_fixture_2"] .selectable-text').style.display='none';
+            }""")
+            return True
+        b.load_older_pilot_rows=load_older
+        result=b.latest_text_messages('Fixture Chat',4)
+        assert [m['text'] for m in result['messages']]==['older','incoming A','incoming B','outgoing'],result
         c.close()
-    print('PASS: delayed incoming texts, reverse DOM order, unstable history warning')
+    print('PASS: delayed incoming texts, reverse DOM order, unstable history warning, and paged rows losing rendered text')
 
 if __name__ == "__main__":
     main()
