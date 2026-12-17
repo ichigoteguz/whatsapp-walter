@@ -1036,23 +1036,78 @@ class Browser:
             }
             return exact.size===1?[...exact][0]:undefined;
           }
+          // WhatsApp's message row IDs can carry the chat address. Check only
+          // the chat-address field, not a quoted sender or participant ID.
+          const addresses=new Set(rows.flatMap(r=>{
+            const match=/^(?:true|false)_([^_]+@[^_]+)_/i.exec(rowid(r)||'');
+            return match?[match[1].toLowerCase()]:[];
+          }));
+          const directChat=addresses.size===1 &&
+            /^[0-9]+(?::[0-9]+)?@(?:c\.us|s\.whatsapp\.net|lid)$/i.test([...addresses][0]);
+          function alignedDirection(row,parts){
+            const pane=root.getBoundingClientRect(), rowRect=row.getBoundingClientRect();
+            if(!Number.isFinite(pane.width)||pane.width<200||!rowRect.height) return 'unknown';
+            const lane=rowRect.width>=pane.width*.75?rowRect:pane;
+            const boxes=new Set();
+            if(lane===pane) boxes.add(row);
+            for(const part of parts){
+              for(let p=part.parentElement;p&&p!==row;p=p.parentElement){
+                if(present(p)) boxes.add(p);
+              }
+            }
+            const options=[...boxes].map(el=>el.getBoundingClientRect()).filter(r=>
+              r.height>0&&r.width>=24&&r.width<=lane.width*.92&&
+              r.left>=lane.left-2&&r.right<=lane.right+2).sort((a,b)=>b.width-a.width);
+            if(!options.length) return 'unknown';
+            const bubble=options[0], left=bubble.left-lane.left, right=lane.right-bubble.right;
+            if(Math.min(left,right)>lane.width*.24||Math.abs(left-right)<Math.max(24,lane.width*.11))
+              return 'unknown';
+            return left<right?'incoming':'outgoing';
+          }
+          const groupAddress=[...addresses].some(a=>/@g\.us$/i.test(a));
+          const textSelector='.selectable-text,[data-testid="selectable-text"]';
+          const messageParts=row=>[...row.querySelectorAll(textSelector)].filter(e=>
+            present(e)&&!e.parentElement.closest(textSelector));
+          function explicitDirection(row){
+            const id=rowid(row)||'';
+            const marker=s=>[...row.querySelectorAll(s)].some(present);
+            const ancestor=s=>{const e=row.closest(s);return !!e&&root.contains(e)&&present(e);};
+            const own=id.startsWith('true_')||ancestor('.message-out')||marker('.message-out,[data-icon="tail-out"]');
+            const incoming=id.startsWith('false_')||ancestor('.message-in')||marker('.message-in,[data-icon="tail-in"]');
+            return own&&incoming?'unknown':own?'outgoing':incoming?'incoming':null;
+          }
+          let corroborated;
+          function canUseAlignment(){
+            if(directChat) return true;
+            if(groupAddress||addresses.size) return false;
+            if(corroborated!==undefined) return corroborated;
+            // Some Web layouts expose no chat address. For direction only,
+            // calibrate against explicitly incoming and outgoing text bubbles
+            // in the same verified pane. This does not identify a group author.
+            const sides=new Set();
+            for(const row of rows){
+              const given=explicitDirection(row);
+              if(!given||given==='unknown') continue;
+              const rendered=alignedDirection(row,messageParts(row));
+              if(rendered==='unknown') continue;
+              if(rendered!==given) return corroborated=false;
+              sides.add(given);
+            }
+            return corroborated=sides.size===2;
+          }
           function textMessage(row,textOnly) {
             const media='audio,video,[aria-label*="voice message" i],[data-icon="ptt"],[data-icon*="audio-play"],[data-testid*="media-caption" i]';
             const extra=',[aria-label*="play video" i],[data-icon="video-play"],[data-testid*="image-thumb" i],[data-testid*="video-thumb" i],[data-testid*="sticker" i],[data-testid*="document-thumb" i]';
             if([...row.querySelectorAll(media+(textOnly?extra:''))].some(present)) return null;
             if(textOnly && [...row.querySelectorAll('img[src^="blob:"],img[src^="data:image/"]')].some(e=>
                 present(e)&&e.clientWidth>=64&&e.clientHeight>=64&&!e.closest('[data-testid*="avatar" i]'))) return null;
-            const parts=[...row.querySelectorAll('.selectable-text,[data-testid="selectable-text"]')].filter(e=>
-                present(e)&&!e.parentElement.closest('.selectable-text,[data-testid="selectable-text"]'));
+            const parts=messageParts(row);
             const text=parts.map(e=>e.innerText).join('\n').trim();
             if(!text) return null;
-            const id=rowid(row)||'';
-            const marker=s=>[...row.querySelectorAll(s)].some(present);
-            const ancestor=s=>{const e=row.closest(s);return !!e&&root.contains(e)&&present(e);};
-            const own=id.startsWith('true_')||ancestor('.message-out')||marker('.message-out,[data-icon="tail-out"]');
-            const incoming=id.startsWith('false_')||ancestor('.message-in')||marker('.message-in,[data-icon="tail-in"]');
             const sent_at=time(row);
-            return {text,direction:own===incoming?'unknown':own?'outgoing':'incoming',...(sent_at?{sent_at}:{})};
+            // No geometry override for explicit or conflicting direction.
+            const direction=explicitDirection(row)??(canUseAlignment()?alignedDirection(row,parts):'unknown');
+            return {text,direction,...(sent_at?{sent_at}:{})};
           }
           if(text_count!==null){
             const verified=rows.filter(r=>/^[A-Za-z0-9_@.:+\-]{1,300}$/.test(rowid(r)||''));
