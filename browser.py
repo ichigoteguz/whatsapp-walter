@@ -1064,26 +1064,49 @@ class Browser:
               return 'unknown';
             return left<right?'incoming':'outgoing';
           }
+          const groupAddress=[...addresses].some(a=>/@g\.us$/i.test(a));
+          const textSelector='.selectable-text,[data-testid="selectable-text"]';
+          const messageParts=row=>[...row.querySelectorAll(textSelector)].filter(e=>
+            present(e)&&!e.parentElement.closest(textSelector));
+          function explicitDirection(row){
+            const id=rowid(row)||'';
+            const marker=s=>[...row.querySelectorAll(s)].some(present);
+            const ancestor=s=>{const e=row.closest(s);return !!e&&root.contains(e)&&present(e);};
+            const own=id.startsWith('true_')||ancestor('.message-out')||marker('.message-out,[data-icon="tail-out"]');
+            const incoming=id.startsWith('false_')||ancestor('.message-in')||marker('.message-in,[data-icon="tail-in"]');
+            return own&&incoming?'unknown':own?'outgoing':incoming?'incoming':null;
+          }
+          let corroborated;
+          function canUseAlignment(){
+            if(directChat) return true;
+            if(groupAddress||addresses.size) return false;
+            if(corroborated!==undefined) return corroborated;
+            // Some Web layouts expose no chat address. For direction only,
+            // calibrate against explicitly incoming and outgoing text bubbles
+            // in the same verified pane. This does not identify a group author.
+            const sides=new Set();
+            for(const row of rows){
+              const given=explicitDirection(row);
+              if(!given||given==='unknown') continue;
+              const rendered=alignedDirection(row,messageParts(row));
+              if(rendered==='unknown') continue;
+              if(rendered!==given) return corroborated=false;
+              sides.add(given);
+            }
+            return corroborated=sides.size===2;
+          }
           function textMessage(row,textOnly) {
             const media='audio,video,[aria-label*="voice message" i],[data-icon="ptt"],[data-icon*="audio-play"],[data-testid*="media-caption" i]';
             const extra=',[aria-label*="play video" i],[data-icon="video-play"],[data-testid*="image-thumb" i],[data-testid*="video-thumb" i],[data-testid*="sticker" i],[data-testid*="document-thumb" i]';
             if([...row.querySelectorAll(media+(textOnly?extra:''))].some(present)) return null;
             if(textOnly && [...row.querySelectorAll('img[src^="blob:"],img[src^="data:image/"]')].some(e=>
                 present(e)&&e.clientWidth>=64&&e.clientHeight>=64&&!e.closest('[data-testid*="avatar" i]'))) return null;
-            const parts=[...row.querySelectorAll('.selectable-text,[data-testid="selectable-text"]')].filter(e=>
-                present(e)&&!e.parentElement.closest('.selectable-text,[data-testid="selectable-text"]'));
+            const parts=messageParts(row);
             const text=parts.map(e=>e.innerText).join('\n').trim();
             if(!text) return null;
-            const id=rowid(row)||'';
-            const marker=s=>[...row.querySelectorAll(s)].some(present);
-            const ancestor=s=>{const e=row.closest(s);return !!e&&root.contains(e)&&present(e);};
-            const own=id.startsWith('true_')||ancestor('.message-out')||marker('.message-out,[data-icon="tail-out"]');
-            const incoming=id.startsWith('false_')||ancestor('.message-in')||marker('.message-in,[data-icon="tail-in"]');
             const sent_at=time(row);
-            // Geometry is only a read-time fallback in an evidenced 1:1 chat.
-            // Conflicting explicit direction markers must never be overridden.
-            const direction=own && incoming ? 'unknown' : own ? 'outgoing' :
-              incoming ? 'incoming' : (directChat ? alignedDirection(row,parts) : 'unknown');
+            // No geometry override for explicit or conflicting direction.
+            const direction=explicitDirection(row)??(canUseAlignment()?alignedDirection(row,parts):'unknown');
             return {text,direction,...(sent_at?{sent_at}:{})};
           }
           if(text_count!==null){
