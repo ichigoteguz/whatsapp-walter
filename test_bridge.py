@@ -758,6 +758,30 @@ class WhatsAppUIFixture(unittest.TestCase):
             finally:
                 chrome.close()
 
+    def test_video_viewer_download_fallback_uses_exact_bubble(self):
+        from browser import Browser
+        from playwright.sync_api import sync_playwright
+        with tempfile.TemporaryDirectory() as d,sync_playwright() as pw:
+            chromium=pw.chromium.launch(headless=True)
+            try:
+                browser=Browser(Path(d))
+                browser.page=chromium.new_context(accept_downloads=True).new_page()
+                browser.page.set_content('''<button aria-label="Download" onclick="window.wrong=true">Other download</button>
+                <div id="main"><header>Sandbox contact</header>
+                <div data-id="opaque-one"><span data-icon="tail-in"></span><div data-testid="video-content" style="width:150px;height:100px;background:#ddd">Video</div></div>
+                </div><script>window.wrong=false;
+                document.querySelector('[data-testid="video-content"]').onclick=()=>{
+                  const viewer=document.createElement('div');viewer.setAttribute('role','dialog');
+                  const b=document.createElement('button');b.setAttribute('aria-label','Download');b.textContent='Download';
+                  b.onclick=()=>{const a=document.createElement('a');a.download='video.mp4';a.href='data:video/mp4;base64,dmlkZW8=';a.click();};
+                  viewer.append(b);document.body.append(viewer);
+                };</script>''')
+                got=browser.download_message_media(browser.message('opaque-one'),'video',Path(d)/'movie')
+                self.assertEqual(got.read_bytes(),b'video')
+                self.assertFalse(browser.page.evaluate('window.wrong'))
+            finally:
+                chromium.close()
+
     def test_opaque_video_content_and_tail_direction(self):
         from browser import Browser
         from playwright.sync_api import sync_playwright

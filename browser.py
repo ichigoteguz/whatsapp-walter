@@ -841,6 +841,52 @@ class Browser:
             self.page.wait_for_timeout(100)
         return False
 
+    def download_video_viewer(self,row,where):
+        # Modern WhatsApp video menus may omit Download. The verified video
+        # bubble opens a dedicated viewer with its own download control.
+        menus=self.page.get_by_role('menu').filter(visible=True)
+        if menus.count() and not self.dismiss_stale_download_menu((menus,)):
+            if menus.count()!=1: raise UIError('A previous download menu is still open')
+            try: menus.press('Escape',timeout=1200)
+            except Exception: raise UIError('A previous download menu is still open') from None
+            if menus.count() or row.count()!=1: raise UIError('A previous download menu is still open')
+        candidates=row.locator('[data-testid="video-content"],[data-testid*="video-thumb" i]').filter(visible=True)
+        if candidates.count()!=1 or not candidates.evaluate(r"e=>!e.closest('[data-testid*=\"quoted\" i],[data-testid*=\"reply-preview\" i]')"):
+            raise UIError('Verified video viewer is unavailable')
+        viewers=self.page.locator('[role="dialog"],[data-testid*="media-viewer" i]').filter(visible=True)
+        if viewers.count():
+            raise UIError('A previous media viewer is still open')
+        try: candidates.click(timeout=2000)
+        except Exception: raise UIError('Verified video viewer could not be opened') from None
+        end=time.monotonic()+8
+        while time.monotonic()<end:
+            if viewers.count()==1:
+                viewer=viewers
+                # Bind the action to the newly opened viewer only.
+                labeled=viewer.get_by_role('button',name='Download',exact=True).filter(visible=True)
+                titled=viewer.locator('[title="Download" i],[aria-label="Download" i]').filter(visible=True)
+                icon=viewer.locator('button,[role="button"]').filter(has=self.page.locator('[data-icon="download"]')).filter(visible=True)
+                controls=labeled.or_(titled).or_(icon)
+                if controls.count()==1:
+                    try:
+                        with self.page.expect_download(timeout=12000) as info:
+                            controls.click(timeout=2000)
+                        return self.save_message_download(info.value,'video',where)
+                    except UIError: raise
+                    except Exception: raise UIError('WhatsApp did not start the video viewer download') from None
+                if controls.count()>1: raise UIError('Video viewer download control was ambiguous')
+            if viewers.count()>1: raise UIError('Video viewer was ambiguous')
+            self.page.wait_for_timeout(150)
+        summary=self.page.locator('body').evaluate(r"""body=>{
+          const visible=e=>!!e.getClientRects().length;
+          return {dialogs:[...body.querySelectorAll('[role="dialog"]')].filter(visible).length,
+                  videoTags:[...body.querySelectorAll('video')].filter(visible).length,
+                  downloadButtons:[...body.querySelectorAll('[aria-label="Download" i],[title="Download" i],[data-icon="download"]')].filter(visible).length,
+                  viewerMarkers:[...new Set([...body.querySelectorAll('[data-testid]')].filter(visible).map(e=>e.getAttribute('data-testid')).filter(s=>/^(?:media|video)[a-z0-9_-]*(?:viewer|player|modal|download|header|toolbar)[a-z0-9_-]*$/i.test(s||'')))].slice(0,12)};
+        }""")
+        print('Walter video viewer diagnostic:',json.dumps(summary),flush=True)
+        raise UIError('WhatsApp did not offer Download in the verified video viewer')
+
     def download_message_media(self, row, kind, where):
         if kind == 'video':
             loader=row.get_by_role('button',name=re.compile(r'^download video(?: message)?$',re.I)).filter(visible=True)
@@ -854,6 +900,10 @@ class Browser:
                     pass  # Continue with the exact bubble's menu.
                 else:
                     return self.save_message_download(info.value,kind,where)
+            # The current video-content layout does not expose Download in
+            # its message context menu; invoke the exact viewer directly.
+            if row.locator('[data-testid="video-content"]').filter(visible=True).count()==1:
+                return self.download_video_viewer(row,where)
         if kind == 'voice':
             loader = row.get_by_role('button', name=re.compile(r'^download voice message$',re.I))
             if loader.count()==1 and loader.is_visible():
@@ -864,7 +914,9 @@ class Browser:
             if any(a.count() for a in actions) and not self.dismiss_stale_download_menu(actions):
                 raise UIError('A previous download menu is still open')
             try: self.open_download_menu(row)
-            except Exception: raise UIError('Message menu could not be opened') from None
+            except Exception:
+                if kind=='video': return self.download_video_viewer(row,where)
+                raise UIError('Message menu could not be opened') from None
             # Don't freeze the selector before WhatsApp renders the menu.
             # Prefer the semantic action; never search message text globally.
             action=None
@@ -880,6 +932,7 @@ class Browser:
                 if action is not None: break
                 self.page.wait_for_timeout(115)
             if action is None:
+                if kind=='video': return self.download_video_viewer(row,where)
                 if attempt: raise UIError('WhatsApp did not offer Download for this message')
                 continue
             try:

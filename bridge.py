@@ -1234,7 +1234,19 @@ def pull_media(ident):
     try:
         with tempfile.TemporaryDirectory(dir=P) as folder:
             response,code=browser_call('media',r['chat'],r['source'],r['kind'],Path(folder)/'file')
-            if code!=200: return response,code
+            if code!=200:
+                if r['kind']=='video':
+                    known={'WhatsApp did not offer Download for this message','WhatsApp did not start the download',
+                           'A previous download menu is still open','Verified video viewer is unavailable',
+                           'Verified video viewer could not be opened','A previous media viewer is still open',
+                           'Video viewer download control was ambiguous','Video viewer was ambiguous',
+                           'WhatsApp did not start the video viewer download',
+                           'WhatsApp did not offer Download in the verified video viewer',
+                           'Downloaded file is empty or exceeds 25 MiB','Unsupported downloaded file type',
+                           'Original message is not visible','Browser busy'}
+                    stage=response.get('error')
+                    print('Walter video retrieval:', stage if stage in known else 'download failed',flush=True)
+                return response,code
             dest=response['value']
             with db() as c:
                 if not scope(c,a,'read',r['chat']) or not scope(c,a,op,r['chat']): abort(404)
