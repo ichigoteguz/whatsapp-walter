@@ -159,7 +159,7 @@
       ],
       "post": {
         "operationId": "transcribeWalterVoice",
-        "description": "Start one scoped transcription. Poll the existing item; do not resubmit.",
+        "description": "Explicitly transcribe a verified voice note or the audio track of a verified video. Video requires read, media and audio permissions; only extracted audio is sent to Parakeet. Poll the existing item; do not resubmit.",
         "requestBody": {
           "required": true,
           "content": {

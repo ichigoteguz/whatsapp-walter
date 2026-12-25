@@ -52,11 +52,11 @@ def unpack(raw):
     return url+'/relay/live/', headers,chat,agent_key,write_keys
 
 def request(opener, base, headers, route, payload=None):
-    if route not in {'check','presence','claim','complete','../write/claim','../write/complete','../write/capabilities','../write/policy','../media/policy','../media/claim','../media/complete'}: raise ValueError('route')
+    if route not in {'check','presence','claim','complete','../write/claim','../write/complete','../write/capabilities','../write/policy','../media/policy','../media/audio-policy','../media/claim','../media/complete'}: raise ValueError('route')
     body=json.dumps(payload or {},ensure_ascii=False).encode()
     path=base.removesuffix('live/')+route.removeprefix('../') if route.startswith(('../write/','../media/')) else base+route
     req=Request(path, data=body, headers={**headers,'Content-Type':'application/json; charset=utf-8'}, method='POST')
-    with opener.open(req,timeout=15) as res:
+    with opener.open(req,timeout=75 if route=='../media/complete' else 15) as res:
         return json.loads(res.read(65536))
 
 def exact_chat(chat):
@@ -245,6 +245,9 @@ def loop(base,headers,chat,agent_key=None,write_keys=None):
                         if scope.get('connector_unified') is True:
                             key=hashlib.sha256(headers['X-Walter-Live'].encode()).digest()
                             media_ready=request(opener,base,headers,'../media/policy',media.policy(scope,key)).get('accepted') is True
+                        if media_ready:
+                            try:request(opener,base,headers,'../media/audio-policy',media.policy(scope,key,audio=True))
+                            except HTTPError:pass
                     except Exception:pass
                 features['media']=media_ready
                 report_connector(chat,agent_key,write_keys,features)
@@ -279,6 +282,8 @@ def loop(base,headers,chat,agent_key=None,write_keys=None):
                             scope=local_scope(agent_key)
                             key=hashlib.sha256(headers['X-Walter-Live'].encode()).digest()
                             request(opener,base,headers,'../media/policy',media.policy(scope,key))
+                            try:request(opener,base,headers,'../media/audio-policy',media.policy(scope,key,audio=True))
+                            except HTTPError:pass
                             request(opener,base,headers,'../media/complete',result)
                     except Exception:
                         pass

@@ -408,6 +408,60 @@ class OnDemand(Policy):
             c.execute("UPDATE items SET transcript=?,state='ready' WHERE id='voice'",('raw [?]',))
         self.assertEqual(self.http.get('/v1/items/voice',headers=all_ops).json['transcript'],'raw [?]')
 
+    def test_video_no_speech_is_not_a_transcription_error(self):
+        from gradio_client.exceptions import AppError
+        self.assertTrue(b.no_speech_in_video('video',AppError('No speech was detected in this recording.')))
+        self.assertFalse(b.no_speech_in_video('voice',AppError('No speech was detected in this recording.')))
+        self.assertFalse(b.no_speech_in_video('video',RuntimeError('No speech was detected in this recording.')))
+        self.assertFalse(b.no_speech_in_video('video',AppError('ASR unavailable')))
+
+    def test_video_transcription_queues_only_extracted_audio_and_enforces_scope(self):
+        self.config(asr='https://asr.example')
+        granted=self.allow(['read','media','audio'])
+        no_audio=self.allow(['read','media'])
+        no_media=self.allow(['read','audio'])
+        body={'allow_read_receipt':True}
+        with b.db() as c:
+            for ident in ('video-track','video-silent'):
+                c.execute("INSERT INTO items(id,chat,source,kind,state,created) VALUES(?,?,?,?,?,?)",
+                          (ident,'Sandbox contact','source-'+ident,'video','available',int(time.time())))
+        def download(op,chat,source,kind,p):
+            self.assertEqual((op,kind),('media','video'))
+            dst=p.with_suffix('.mp4')
+            dst.write_bytes(b'video fixture')
+            return {'value':dst},200
+        def extract(src,dst):
+            self.assertEqual(src.read_bytes(),b'video fixture')
+            self.assertEqual(dst.suffix,'.mp3')
+            dst.write_bytes(b'audio fixture')
+            return True
+        with patch.object(b,'browser_call',side_effect=download) as call, patch.object(b,'extract_video_audio',side_effect=extract):
+            for headers in (no_audio,no_media):
+                self.assertEqual(self.http.post('/v1/items/video-track/transcribe',headers=headers,json=body).status_code,404)
+            call.assert_not_called()
+            r=self.http.post('/v1/items/video-track/transcribe',headers=granted,json=body)
+            self.assertEqual(r.status_code,202)
+            self.assertEqual(self.http.post('/v1/items/video-track/transcribe',headers=granted,json=body).status_code,202)
+            self.assertEqual(call.call_count,1)
+            with b.db() as c:
+                row=c.execute("SELECT audio,state FROM items WHERE id='video-track'").fetchone()
+                self.assertEqual(row['state'],'transcript_pending')
+                self.assertEqual(Path(row['audio']).suffix,'.mp3')
+                self.assertEqual((b.P/'audio'/row['audio']).read_bytes(),b'audio fixture')
+                c.execute("UPDATE items SET transcript='fixture words',state='ready' WHERE id='video-track'")
+            self.assertIsNone(self.http.get('/v1/items/video-track',headers=no_media).json['transcript'])
+            self.assertIsNone(self.http.get('/v1/items/video-track',headers=no_audio).json['transcript'])
+            self.assertEqual(self.http.get('/v1/items/video-track/audio',headers=no_media).status_code,404)
+            self.assertEqual(self.http.get('/v1/items/video-track',headers=granted).json['transcript'],'fixture words')
+        with patch.object(b,'browser_call',side_effect=download), patch.object(b,'extract_video_audio',return_value=False):
+            r=self.http.post('/v1/items/video-silent/transcribe',headers=granted,json=body)
+            self.assertEqual(r.status_code,422)
+            self.assertEqual(r.json['state'],'audio_extraction_failed')
+            r=self.http.post('/v1/items/video-silent/media',headers=no_audio,json=body)
+            self.assertEqual(r.status_code,200)
+            self.assertEqual(r.data,b'video fixture')
+            r.close()
+
     def test_chat_search_scope_and_all_chats_never_grants_writes(self):
         caller=self.allow(['read'],['Oak Club'])
         url='/v1/chats/search?q=club'
@@ -690,6 +744,26 @@ class WhatsAppUIFixture(unittest.TestCase):
                     browser.login_image()
             finally:
                 chrome.close()
+
+    def test_video_direct_download_control_and_quoted_video_exclusion(self):
+        from browser import Browser
+        from playwright.sync_api import sync_playwright
+        with tempfile.TemporaryDirectory() as d,sync_playwright() as pw:
+            chromium=pw.chromium.launch(headless=True)
+            try:
+                browser=Browser(Path(d))
+                browser.page=chromium.new_context(accept_downloads=True).new_page()
+                browser.page.set_content('''<div id="main"><header>Sandbox contact</header>
+                <div data-id="false_quote"><div data-testid="quoted-video"><button aria-label="Play video">Quote</button></div><span class="selectable-text">Reply</span></div>
+                <div data-id="false_movie"><button aria-label="Download video">Download video</button></div>
+                </div><script>
+                document.querySelector('[aria-label="Download video"]').onclick=()=>{const link=document.createElement('a');link.download='movie.mp4';link.href='data:video/mp4;base64,dmlkZW8=';document.body.append(link);link.click();};
+                </script>''')
+                self.assertEqual([x['kind'] for x in browser.recent_snapshot('Sandbox contact')],['text','video'])
+                got=browser.media('Sandbox contact','false_movie','video',Path(d)/'movie')
+                self.assertEqual(got.read_bytes(),b'video')
+            finally:
+                chromium.close()
 
     def test_recent_message_types_and_download(self):
         from browser import Browser, UIError

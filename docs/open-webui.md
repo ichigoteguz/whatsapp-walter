@@ -5,7 +5,7 @@ Open WebUI can reuse Walter's linked WhatsApp session without replacing the Chat
 1. In Walter, open **Connections → Open WebUI → Create Open WebUI connector key**. Copy the one-time Bearer key into the Open WebUI connector settings, not into a prompt. Keep the connection accessible only to your account.
 2. In [Open WebUI's OpenAPI connector settings](https://docs.openwebui.com/features/tools/openapi-servers/), add a connector pointing to a private Walter base URL reachable from the Open WebUI backend. If both services share a private Docker network, use Walter's service name and port; the other container's `localhost` is not Walter. Don't expose the dashboard port or disable TLS verification.
 3. Select **Bearer** authentication and leave **Forward cookies** off. In the advanced OpenAPI settings, select inline JSON and paste the [read and transcription schema](walter-open-webui.json). It does not expose writes. Some Open WebUI versions still try to fetch a schema for **Verify Connection**; verify in chat instead of making the bridge public.
-4. In Walter, set **Read messages** to **Selected chats**, pick one named test chat, and save. Turn on **Transcribe audio** only if needed and allow the same chat under it. Read and Audio scope both apply.
+4. In Walter, set **Read messages** to **Selected chats**, pick one named test chat, and save. Turn on **Transcribe audio** only if needed and allow the same chat under it. Read and Audio scope both apply. For video soundtrack transcription, enable Retrieve photos or video for the same chat as well.
 5. Choose Walter in the chat's tools menu. For private information, prefer a local model. A hosted model may receive the selected chat data.
 
 ## Try it

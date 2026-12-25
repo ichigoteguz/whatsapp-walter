@@ -707,7 +707,7 @@ class Browser:
               return rect.width>0 && bounds.width>0 &&
                 (rect.left+rect.width/2-bounds.left)/bounds.width<.40;
             });
-            const video = r.querySelector('video,[aria-label*="play video" i],[data-icon="media-play"],[data-icon="video-play"]');
+            const video = [...r.querySelectorAll('video,[aria-label*="play video" i],[aria-label*="download video" i],[data-icon="media-play"],[data-icon="video-play"]')].some(e=>!e.closest('[data-testid*="quoted" i],[data-testid*="reply-preview" i]'));
             const image = [...r.querySelectorAll('img')].some(e=>visible(e) &&
                 /^(blob:|data:image\/)/i.test(e.getAttribute('src') || '') &&
                 e.clientWidth >= 64 && e.clientHeight >= 64 &&
@@ -764,12 +764,11 @@ class Browser:
             self.require_chat(name)
         except UIError:
             self.open_voice_chat(name)
-        # An exact, previously verified voice item can be outside the current
+        # An exact, previously verified media item can be outside the current
         # viewport but inside the same chat's recent history. Never substitute.
         try:
             row=self.message(source_id)
         except UIError:
-            if kind!='voice': raise
             self.move_pilot_history(name,False)
             row=None
             for _ in range(8):
@@ -843,6 +842,18 @@ class Browser:
         return False
 
     def download_message_media(self, row, kind, where):
+        if kind == 'video':
+            loader=row.get_by_role('button',name=re.compile(r'^download video(?: message)?$',re.I)).filter(visible=True)
+            if loader.count()==1 and loader.evaluate(r"e=>!e.closest('[data-testid*=\"quoted\" i],[data-testid*=\"reply-preview\" i]')"):
+                # Some WhatsApp builds load the video in the bubble instead of
+                # starting a browser download. Never click Play or a quote.
+                try:
+                    with self.page.expect_download(timeout=3000) as info:
+                        loader.click(timeout=1800)
+                except Exception:
+                    pass  # Continue with the exact bubble's menu.
+                else:
+                    return self.save_message_download(info.value,kind,where)
         if kind == 'voice':
             loader = row.get_by_role('button', name=re.compile(r'^download voice message$',re.I))
             if loader.count()==1 and loader.is_visible():
@@ -872,28 +883,31 @@ class Browser:
                 if attempt: raise UIError('WhatsApp did not offer Download for this message')
                 continue
             try:
-                with self.page.expect_download(timeout=5500) as info:
+                with self.page.expect_download(timeout=12000 if kind=='video' else 5500) as info:
                     action.click(timeout=1500)
                 d = info.value
             except Exception:
                 raise UIError('WhatsApp did not start the download')
-            ext = Path(d.suggested_filename).suffix.lower()
-            dst=None
-            try:
-                if ext not in EXTENSIONS[kind]:
-                    raise UIError('Unsupported downloaded file type')
-                dst=where.with_suffix(ext)
-                try: d.save_as(str(dst))
-                except Exception: raise UIError('Browser could not save the downloaded file') from None
-                if not 0 < dst.stat().st_size <= FILE_LIMIT:
-                    raise UIError('Downloaded file is empty or exceeds 25 MiB')
-                return dst
-            except Exception:
-                if dst is not None: dst.unlink(missing_ok=True)
-                raise
-            finally:
-                try: d.delete()
-                except Exception: pass
+            return self.save_message_download(d,kind,where)
+
+    def save_message_download(self,d,kind,where):
+        ext = Path(d.suggested_filename).suffix.lower()
+        dst=None
+        try:
+            if ext not in EXTENSIONS[kind]:
+                raise UIError('Unsupported downloaded file type')
+            dst=where.with_suffix(ext)
+            try: d.save_as(str(dst))
+            except Exception: raise UIError('Browser could not save the downloaded file') from None
+            if not 0 < dst.stat().st_size <= FILE_LIMIT:
+                raise UIError('Downloaded file is empty or exceeds 25 MiB')
+            return dst
+        except Exception:
+            if dst is not None: dst.unlink(missing_ok=True)
+            raise
+        finally:
+            try: d.delete()
+            except Exception: pass
 
     def latest_incoming_voice(self, name, where):
         # Keep preparation and both identity checks in the same owned browser call.
