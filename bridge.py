@@ -11,6 +11,7 @@ import re
 import secrets
 import sqlite3
 import ssl
+import subprocess
 import threading
 import time
 import uuid
@@ -1103,6 +1104,8 @@ def item(ident):
         a=agent(c)
         r=c.execute('SELECT * FROM items WHERE id=?',(ident,)).fetchone()
         if not r or not scope(c,a,'read',r['chat']): abort(404)
+        if r['kind']=='video' and (not scope(c,a,'audio',r['chat']) or not scope(c,a,'media',r['chat'])):
+            return {k:r[k] for k in ('id','chat','body','kind','created')}|{'state':'available','transcript':None,'audio_available':False,'untrusted_content':True}|interpretation_context(c,a,r['chat'])
         return {k:r[k] for k in ('id','chat','body','kind','transcript','state','created')}|{'audio_available':bool(r['audio'] and scope(c,a,'audio',r['chat'])),'untrusted_content':True}|interpretation_context(c,a,r['chat'])
 
 @app.get('/v1/items/<ident>/audio')
@@ -1111,6 +1114,7 @@ def audio(ident):
         a=agent(c)
         r=c.execute('SELECT * FROM items WHERE id=?',(ident,)).fetchone()
         if not r or not r['audio'] or not scope(c,a,'audio',r['chat']): abort(404)
+        if r['kind']=='video' and (not scope(c,a,'read',r['chat']) or not scope(c,a,'media',r['chat'])): abort(404)
         p=P/'audio'/Path(r['audio']).name
         if not p.is_file(): abort(404)
         return send_file(p,as_attachment=True)
@@ -1197,6 +1201,10 @@ def recent_messages():
             ident=uuid.uuid4().hex
             c.execute("""INSERT OR IGNORE INTO items(id,chat,source,body,kind,state,created)
                          VALUES(?,?,?,?,?,'available',?)""",(ident,chat,source,body or None,kind,int(time.time())))
+            # Older versions could mistake a video-content bubble for an image.
+            # Repair only the same verified row when no transcript/audio exists.
+            if kind=='video':
+                c.execute("UPDATE items SET kind='video' WHERE chat=? AND source=? AND kind IN ('image','text') AND state='available' AND audio IS NULL AND transcript IS NULL",(chat,source))
             item=c.execute("SELECT id,state FROM items WHERE chat=? AND source=?",(chat,source)).fetchone()
             out.append({'id':item['id'],'kind':kind,'text':body or None,'state':item['state'],'chat_position':len(out)+1,
                         'direction':row.get('direction') if row.get('direction') in ('incoming','outgoing') else 'unknown',
@@ -1226,7 +1234,19 @@ def pull_media(ident):
     try:
         with tempfile.TemporaryDirectory(dir=P) as folder:
             response,code=browser_call('media',r['chat'],r['source'],r['kind'],Path(folder)/'file')
-            if code!=200: return response,code
+            if code!=200:
+                if r['kind']=='video':
+                    known={'WhatsApp did not offer Download for this message','WhatsApp did not start the download',
+                           'A previous download menu is still open','Verified video viewer is unavailable',
+                           'Verified video viewer could not be opened','A previous media viewer is still open',
+                           'Video viewer download control was ambiguous','Video viewer was ambiguous',
+                           'WhatsApp did not start the video viewer download',
+                           'WhatsApp did not offer Download in the verified video viewer',
+                           'Downloaded file is empty or exceeds 25 MiB','Unsupported downloaded file type',
+                           'Original message is not visible','Browser busy'}
+                    stage=response.get('error')
+                    print('Walter video retrieval:', stage if stage in known else 'download failed',flush=True)
+                return response,code
             dest=response['value']
             with db() as c:
                 if not scope(c,a,'read',r['chat']) or not scope(c,a,op,r['chat']): abort(404)
@@ -1235,11 +1255,12 @@ def pull_media(ident):
                 abort(502)
             # Open before deleting its private temporary path on Linux. The WSGI
             # file wrapper closes the handle once the response finishes.
+            mime={'.3gp':'video/3gpp','.m4v':'video/mp4'}.get(dest.suffix)
             if os.name=='nt':
-                return send_file(io.BytesIO(dest.read_bytes()),as_attachment=True,download_name='whatsapp'+dest.suffix)
+                return send_file(io.BytesIO(dest.read_bytes()),mimetype=mime,as_attachment=True,download_name='whatsapp'+dest.suffix)
             handle=dest.open('rb')
             try:
-                response=send_file(handle,as_attachment=True,download_name='whatsapp'+dest.suffix)
+                response=send_file(handle,mimetype=mime,as_attachment=True,download_name='whatsapp'+dest.suffix)
                 response.content_length=dest.stat().st_size
                 return response
             except Exception:
@@ -1248,11 +1269,32 @@ def pull_media(ident):
     finally:
         MEDIA_SLOTS.release()
 
+def extract_video_audio(video, target):
+    """Decode only the first audio stream, with bounded runtime and output.
+    No remote protocols, metadata, video frames, or subtitle tracks leave Walter.
+    """
+    try:
+        subprocess.run(['ffmpeg','-nostdin','-v','error','-protocol_whitelist','file',
+                        '-format_whitelist','mov,matroska,webm,3gp,mp4','-i',str(video),
+                        '-map','0:a:0','-vn','-sn','-dn','-map_metadata','-1',
+                        '-ac','1','-ar','16000','-c:a','libmp3lame','-b:a','64k',
+                        '-fs',str(FILE_LIMIT+1),'-y',str(target)],
+                       check=True,timeout=60,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        if not 0 < target.stat().st_size < FILE_LIMIT:
+            raise ValueError('Audio exceeds size limit')
+    except (OSError,subprocess.SubprocessError,ValueError):
+        target.unlink(missing_ok=True)
+        return False
+    return True
+
 @app.post('/v1/items/<ident>/transcribe')
 def transcribe_item(ident):
     v=js()
     a,r=get_media_item(ident,'audio')
-    if r['kind']!='voice': abort(415)
+    if r['kind'] not in ('voice','video'): abort(415)
+    if r['kind']=='video':
+        with db() as c:
+            if not scope(c,a,'media',r['chat']): abort(404)
     if r['state']=='ready' and r['transcript'] is not None:
         with db() as c:
             return {'id':ident,'chat':r['chat'],'state':'ready','transcript':r['transcript'],'untrusted_content':True}|interpretation_context(c,a,r['chat'])
@@ -1263,14 +1305,20 @@ def transcribe_item(ident):
     if not MEDIA_SLOTS.acquire(blocking=False): abort(503)
     try:
         with tempfile.TemporaryDirectory(dir=P) as folder:
-            response,code=browser_call('media',r['chat'],r['source'],'voice',Path(folder)/'file')
+            response,code=browser_call('media',r['chat'],r['source'],r['kind'],Path(folder)/'file')
             if code!=200: return response,code
             dst=response['value']
-            if (dst.parent!=Path(folder) or dst.suffix not in EXTENSIONS['voice']
+            if (dst.parent!=Path(folder) or dst.suffix not in EXTENSIONS[r['kind']]
                     or not 0<dst.stat().st_size<=FILE_LIMIT):
                 abort(502)
+            if r['kind']=='video':
+                audio_path=Path(folder)/'soundtrack.mp3'
+                if not extract_video_audio(dst,audio_path):
+                    return {'error':'Video has no accessible audio track or conversion failed','state':'audio_extraction_failed'},422
+                dst=audio_path
             with LOCK,db() as c:
                 if not scope(c,a,'read',r['chat']) or not scope(c,a,'audio',r['chat']): abort(404)
+                if r['kind']=='video' and not scope(c,a,'media',r['chat']): abort(404)
                 latest=c.execute('SELECT state,transcript FROM items WHERE id=?',(ident,)).fetchone()
                 if not latest: abort(404)
                 if latest['state']=='ready' and latest['transcript'] is not None:
@@ -1538,6 +1586,11 @@ def browser_main():
             except Exception: pass
             time.sleep(8)
 
+def no_speech_in_video(kind,error):
+    from gradio_client.exceptions import AppError
+    return (kind=='video' and isinstance(error,AppError) and
+            str(error).strip().lower().rstrip('.')=='no speech was detected in this recording')
+
 def transcripts():
     global ASR_ACTIVE
     from gradio_client import Client, handle_file
@@ -1566,10 +1619,14 @@ def transcripts():
                     with db() as c:
                         c.execute("UPDATE items SET transcript=?,state='ready' WHERE id=?",(t,r['id']))
                         event(c,'item.transcript',r['id'],r['chat'])
-                except Exception:
+                except Exception as error:
                     with db() as c:
-                        c.execute("UPDATE items SET state='transcript_failed',tries=tries+1,next=0 WHERE id=?",(r['id'],))
-                        event(c,'item.transcript_failed',r['id'],r['chat'])
+                        if no_speech_in_video(r['kind'],error):
+                            c.execute("UPDATE items SET transcript='',state='ready' WHERE id=?",(r['id'],))
+                            event(c,'item.transcript',r['id'],r['chat'])
+                        else:
+                            c.execute("UPDATE items SET state='transcript_failed',tries=tries+1,next=0 WHERE id=?",(r['id'],))
+                            event(c,'item.transcript_failed',r['id'],r['chat'])
                 finally:
                     ASR_ACTIVE=None
         except Exception:

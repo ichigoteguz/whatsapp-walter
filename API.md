@@ -29,8 +29,8 @@ Pull media or transcribe a voice note
   Returns the downloadable attachment (photos, video, voice; 25 MiB maximum).
   Images/video require read + media scopes, and voice requires read + audio.
 - POST /v1/items/<id>/transcribe {"allow_read_receipt":true}
-  Requires read + audio. Requests the specified voice note only. Returns 202
-  while Parakeet works or 200 with the raw transcript if already ready. Use
+  Requires read + audio for a voice note; a video also requires media permission. For a video, Walter extracts only the first audio track locally and sends the audio to Parakeet. No video frames are submitted to Parakeet. A missing or unconvertible soundtrack returns 422 without preventing separate video retrieval. Returns 202
+  while Parakeet works or 200 with the raw transcript if already ready. A ready empty video transcript means the configured service detected no speech. Use
   GET /v1/items/<id> to check state until ready or transcript_failed. Do not
   poll WhatsApp for the transcript; only check the existing Walter item.
   Only the configured Parakeet receives audio. Walter does not play the note.
