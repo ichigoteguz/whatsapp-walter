@@ -408,6 +408,19 @@ class OnDemand(Policy):
             c.execute("UPDATE items SET transcript=?,state='ready' WHERE id='voice'",('raw [?]',))
         self.assertEqual(self.http.get('/v1/items/voice',headers=all_ops).json['transcript'],'raw [?]')
 
+    def test_verified_video_repairs_cached_thumbnail_kind(self):
+        granted=self.allow(['read','media','audio'])
+        with b.db() as c:
+            c.execute("INSERT INTO items(id,chat,source,kind,state,created) VALUES(?,?,?,?,?,?)",
+                      ('cached-video','Sandbox contact','opaque-one','image','available',int(time.time())))
+        rows=[{'id':'opaque-one','kind':'video','direction':'incoming','text':''}]
+        with patch.object(b,'browser_call',return_value=({'value':rows},200)):
+            result=self.http.post('/v1/messages',headers=granted,json={'chat':'Sandbox contact','limit':25,'allow_read_receipt':True})
+        self.assertEqual(result.status_code,200)
+        self.assertEqual(result.json['messages'][0]['id'],'cached-video')
+        self.assertEqual(result.json['messages'][0]['kind'],'video')
+        self.assertEqual(self.http.get('/v1/items/cached-video',headers=granted).json['kind'],'video')
+
     def test_video_no_speech_is_not_a_transcription_error(self):
         from gradio_client.exceptions import AppError
         self.assertTrue(b.no_speech_in_video('video',AppError('No speech was detected in this recording.')))
@@ -744,6 +757,24 @@ class WhatsAppUIFixture(unittest.TestCase):
                     browser.login_image()
             finally:
                 chrome.close()
+
+    def test_opaque_video_content_and_tail_direction(self):
+        from browser import Browser
+        from playwright.sync_api import sync_playwright
+        with tempfile.TemporaryDirectory() as d,sync_playwright() as pw:
+            chromium=pw.chromium.launch(headless=True)
+            try:
+                browser=Browser(Path(d))
+                browser.page=chromium.new_page()
+                browser.page.set_content('''<div id="main"><header>Sandbox contact</header>
+                <div data-id="opaque-one"><span data-icon="tail-in"></span><div data-testid="video-content"><img width="100" height="100" src="data:image/png;base64,AA"></div></div>
+                <div data-id="opaque-two"><span data-icon="tail-out"></span><div data-testid="video-content"></div></div>
+                <div data-id="opaque-three"><span data-icon="tail-in"></span><span data-icon="tail-out"></span><div data-testid="video-thumb"></div></div>
+                </div>''')
+                rows=browser.recent_snapshot('Sandbox contact')
+                self.assertEqual([(r['kind'],r['direction']) for r in rows],[('video','incoming'),('video','outgoing'),('video','unknown')])
+            finally:
+                chromium.close()
 
     def test_video_direct_download_control_and_quoted_video_exclusion(self):
         from browser import Browser

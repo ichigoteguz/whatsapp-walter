@@ -695,8 +695,8 @@ class Browser:
             positioned.sort((a,b)=>a.y-b.y).map(x=>x.el) : rows;
           return ordered.map(r=>{
             const id = r.getAttribute('data-id');
-            const own = id.startsWith('true_') || !!r.closest('.message-out') || !!r.querySelector('.message-out');
-            const incoming = id.startsWith('false_') || !!r.closest('.message-in') || !!r.querySelector('.message-in');
+            const own = id.startsWith('true_') || !!r.closest('.message-out') || !!r.querySelector('.message-out,[data-icon="tail-out"]');
+            const incoming = id.startsWith('false_') || !!r.closest('.message-in') || !!r.querySelector('.message-in,[data-icon="tail-in"]');
             const controls = [...r.querySelectorAll('[aria-label*="voice message" i],[data-icon*="audio-play"],[data-icon^="ptt"]')];
             const candidates=controls.filter(e=>!e.closest('[data-testid*="quoted" i],[data-testid*="reply-preview" i]'));
             const voice=candidates.length>0;
@@ -707,7 +707,7 @@ class Browser:
               return rect.width>0 && bounds.width>0 &&
                 (rect.left+rect.width/2-bounds.left)/bounds.width<.40;
             });
-            const video = [...r.querySelectorAll('video,[aria-label*="play video" i],[aria-label*="download video" i],[data-icon="media-play"],[data-icon="video-play"]')].some(e=>!e.closest('[data-testid*="quoted" i],[data-testid*="reply-preview" i]'));
+            const video = [...r.querySelectorAll('video,[data-testid="video-content"],[data-testid*="video-thumb" i],[aria-label*="play video" i],[aria-label*="download video" i],[data-icon="media-play"],[data-icon="video-play"]')].some(e=>!e.closest('[data-testid*="quoted" i],[data-testid*="reply-preview" i]'));
             const image = [...r.querySelectorAll('img')].some(e=>visible(e) &&
                 /^(blob:|data:image\/)/i.test(e.getAttribute('src') || '') &&
                 e.clientWidth >= 64 && e.clientHeight >= 64 &&
@@ -716,7 +716,7 @@ class Browser:
                 !e.parentElement.closest('.selectable-text,[data-testid*="quoted" i]'));
             const text = parts.map(e=>e.innerText).join('\n').trim().slice(0,16000);
             const kind = voice?'voice':video?'video':image?'image':text?'text':null;
-            return {id,kind,text,direction:own?'outgoing':incoming||leftVoice?'incoming':'unknown'};
+            return {id,kind,text,direction:own&&incoming?'unknown':own?'outgoing':incoming||leftVoice?'incoming':'unknown'};
           });
         }""")
 

@@ -1201,6 +1201,10 @@ def recent_messages():
             ident=uuid.uuid4().hex
             c.execute("""INSERT OR IGNORE INTO items(id,chat,source,body,kind,state,created)
                          VALUES(?,?,?,?,?,'available',?)""",(ident,chat,source,body or None,kind,int(time.time())))
+            # Older versions could mistake a video-content bubble for an image.
+            # Repair only the same verified row when no transcript/audio exists.
+            if kind=='video':
+                c.execute("UPDATE items SET kind='video' WHERE chat=? AND source=? AND kind IN ('image','text') AND state='available' AND audio IS NULL AND transcript IS NULL",(chat,source))
             item=c.execute("SELECT id,state FROM items WHERE chat=? AND source=?",(chat,source)).fetchone()
             out.append({'id':item['id'],'kind':kind,'text':body or None,'state':item['state'],'chat_position':len(out)+1,
                         'direction':row.get('direction') if row.get('direction') in ('incoming','outgoing') else 'unknown',
