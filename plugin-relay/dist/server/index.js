@@ -2,12 +2,16 @@ import {confirmationProbeTools,confirmationProbeCall,confirmationProbeReview,rea
 import {writeTools,writeCall,writeRoute,writeReview} from './write.js';
 import {toolsFor,liveCall,liveRoute,acceptsLegacyVoiceAlias} from './live.js';
 import {commandRoute} from './commands.js';
+import {mediaTools,mediaCall,mediaRoute,mediaDownload,mediaPreviewDownload} from './media.js';
 export default {async fetch(request,env) {
   const path=new URL(request.url).pathname;
   const probe=env.WALTER_CONFIRM_PROBE==='1'?confirmationProbeTools:[];
   if(probe.length&&path.startsWith('/review-test/'))return confirmationProbeReview(request,env);
   if(path.startsWith('/review-message/')) return writeReview(request,env);
   if(path.startsWith('/relay/write/')) return writeRoute(request,env);
+  if(path.startsWith('/relay/media/')) return mediaRoute(request,env);
+  if(path.startsWith('/media-download/')) return mediaDownload(request,env);
+  if(path.startsWith('/media-preview/')) return mediaPreviewDownload(request,env);
   if(path.startsWith('/relay/commands/')) return commandRoute(request,env);
   if(path.startsWith('/relay/live/')) return liveRoute(request,env);
   if(path==='/') return new Response('WhatsApp Walter. Private on-demand voice-note relay.',{headers:{'content-type':'text/plain; charset=utf-8','cache-control':'no-store'}});
@@ -22,9 +26,10 @@ export default {async fetch(request,env) {
   if(probe.length&&method==='resources/list')return reply({resources:confirmationProbeResources});
   if(probe.length&&method==='resources/read'){const view=readConfirmationProbeResource(params,env);if(view)return reply(view);}
   if(method==='tools/call'&&probe.some(t=>t.name===params?.name))return reply(await confirmationProbeCall(request,env,params.name,params.arguments));
-  if(method==='tools/list') return reply({tools:[...toolsFor(env),...writeTools(env),...probe]});
+  if(method==='tools/list') return reply({tools:[...toolsFor(env),...writeTools(env),...mediaTools(env),...probe]});
   if(method==='notifications/initialized') return new Response(null,{status:202});
   if(method==='ping') return reply({});
+  if(method==='tools/call'&&mediaTools(env).some(t=>t.name===params?.name)) return reply(await mediaCall(request,env,params.name,params.arguments));
   if(method==='tools/call'&&writeTools(env).some(t=>t.name===params?.name)) return reply(await writeCall(request,env,params.name,params.arguments));
   if(method==='tools/call'&&(toolsFor(env).some(t=>t.name===params?.name)||acceptsLegacyVoiceAlias(env,params?.name))) return reply(await liveCall(request,env,params.name,params.arguments));
   return Response.json({jsonrpc:'2.0',id:id??null,error:{code:-32601,message:'Method not found'}});

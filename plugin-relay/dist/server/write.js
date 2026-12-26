@@ -106,7 +106,7 @@ async function box(e,record,row,open=false){
  const decoded=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData},k,enc.encode(JSON.stringify(record)));
  return toHex(iv)+'.'+toHex(decoded);
 }
-async function owner(req,e){
+export async function owner(req,e){
  const id=(req.headers.get('oai-authenticated-user-id')||'').trim();
  const email=(req.headers.get('oai-authenticated-user-email')||'').trim().toLowerCase();
  if(!id||id.length>200)return null;
@@ -118,7 +118,7 @@ async function owner(req,e){
     : (!emailMatches||(e.WALTER_OWNER_ID&&!idMatches)))return null;
  return digest(id);
 }
-async function worker(req,e){
+export async function worker(req,e){
  const key=req.headers.get('X-Walter-Live')||'';
  if(!hex64.test(key))return false;
  const got=await digest(key),exp=e.WALTER_LIVE_HASH;
@@ -210,8 +210,13 @@ export async function writeReview(req,e){
 }
 export async function writeRoute(req,e){
  if(req.method!=='POST')return json({error:'Method not allowed'},405);
- if(!ready(e)||!await worker(req,e))return json({error:'Unauthorized'},403);
  const path=new URL(req.url).pathname,d=e.WALTER_QUEUE,t=clock(),generation=e.WALTER_LIVE_HASH;
+ const allowMedia=e.WALTER_MEDIA==='1'&&e.WALTER_DAILY==='1'&&e.WALTER_AGENT_SCOPE==='1'&&e.WALTER_CONNECTOR_POLICY_V2==='1'&&!!d&&hex64.test(generation||'')&&hex64.test(e.PILOT_SEAL||'')&&!!String(e.WALTER_OWNER_EMAIL||'').trim();
+ if(path==='/relay/write/capabilities'&&allowMedia){
+  if(!await worker(req,e))return json({error:'Unauthorized'},403);
+  return json({send:ready(e)&&enabled(e,'send'),reply:ready(e)&&enabled(e,'reply'),policy_v2:ready(e)&&dynamic(e),media:true});
+ }
+ if(!ready(e)||!await worker(req,e))return json({error:'Unauthorized'},403);
  if(path==='/relay/write/capabilities')return json({send:enabled(e,'send'),reply:enabled(e,'reply'),policy_v2:dynamic(e)});
  if(path==='/relay/write/policy'){
   if(!dynamic(e))return json({error:'Policy updates are not enabled'},409);

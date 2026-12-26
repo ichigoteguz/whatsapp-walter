@@ -25,3 +25,5 @@ Walter only opens chats on request. An open chat may be marked read. Transcripti
 ## Optional transcript lifecycle hooks
 
 Advanced private relay installations can enable [named command hooks](command-hooks.md) for explicitly requested transcripts, including actions that prepare an offline worker and owner-defined completion hooks. Existing retrieval behavior is unchanged when disabled. The owner chooses fixed commands and phases, not an AI-supplied shell command. Poll the original transcript request until completion.
+
+For public media support, see the [optional media relay setup](../plugin-relay/README.md#optional-public-media-relay). Ask for the video soundtrack only when transcription is desired. To combine visual analysis and transcription of one video, use the verified `video_reference` returned by that visual request as `source_media_job_id`; do not select a different video. If separately enabled, named command hooks can also prepare a sleeping worker for explicit video soundtrack, text or other media requests. Defaults remain voice-note-only unless the owner changes the operations allowlist.
