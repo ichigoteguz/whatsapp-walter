@@ -79,3 +79,11 @@ For an incident, search the exact UTC window from the user request to the error.
 ## Optional named lifecycle commands
 
 See [Named command hooks](../docs/command-hooks.md) for an opt-in always-online controller, before/alongside/after sequencing, and an anonymized wake-on-request example. Nothing executes unless configured by the owner. Commands cannot be supplied as shell text by an AI client.
+
+## Optional public media relay
+
+The bundled media relay is disabled by default. Deploy the complete numbered D1 migrations through `0111_walter_command_media.sql`, update the matching worker, and set `WALTER_MEDIA=1` on the private relay with `WALTER_DAILY=1`, `WALTER_AGENT_SCOPE=1`, and `WALTER_CONNECTOR_POLICY_V2=1`. Use the existing separate worker token and verified signed-in owner; keep the Site private. No Send or Reply grant is required for media.
+
+Use a local unified connector key with only the intended permissions and chats: Read + Media for explicitly requested photos, videos and sampled visual analysis; Read + Media + Audio for video soundtrack transcription. The worker publishes separate fresh media/audio ACLs, rechecks local scope at retrieval, and republishes scope before completion. Results are encrypted, expire, and owner-only download links are verified against current scope. For a video result with an available sampled JPEG preview, the generic relay offers inline image content plus an authenticated manual-attachment fallback; it does not promise a native ChatGPT widget or full video understanding.
+
+Owner-configured [command hooks](../docs/command-hooks.md) remain voice-note-only unless `operations` explicitly opts into `video_audio`, `text`, or `media`. An offline media request can be queued by an authorized before hook before the worker is ready, but opening WhatsApp, reading media, and releasing results still require current scoped authorization. Status and polling never trigger commands.

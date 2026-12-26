@@ -9,7 +9,9 @@ sqlite.exec(readFileSync(new URL('../drizzle/0002_walter_batch.sql',import.meta.
 sqlite.exec(readFileSync(new URL('../drizzle/0003_walter_presence.sql',import.meta.url),'utf8'));
 sqlite.exec(readFileSync(new URL('../drizzle/0004_walter_chat_scope.sql',import.meta.url),'utf8'));
 sqlite.exec(readFileSync(new URL('../drizzle/0100_walter_transcription_audit.sql',import.meta.url),'utf8'));
+sqlite.exec(readFileSync(new URL('../drizzle/0009_walter_media.sql',import.meta.url),'utf8'));
 sqlite.exec(readFileSync(new URL('../drizzle/0110_walter_command_hooks.sql',import.meta.url),'utf8'));
+sqlite.exec(readFileSync(new URL('../drizzle/0111_walter_command_media.sql',import.meta.url),'utf8'));
 const d={prepare(sql){const q=sqlite.prepare(sql);return {bind(...a){return {first:async()=>q.get(...a),run:async()=>q.run(...a)}}}}};
 const worker='1'.repeat(64);
 const digest=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(worker))).toString('hex');
