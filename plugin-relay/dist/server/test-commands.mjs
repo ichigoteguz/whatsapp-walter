@@ -1,0 +1,155 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {DatabaseSync} from 'node:sqlite';
+import {createHash} from 'node:crypto';
+import {readFileSync,readdirSync} from 'node:fs';
+import handler from './index.js';
+import {liveRoute,liveCall,toolsFor} from './live.js';
+import {commandRoute} from './commands.js';
+
+function fixture(){
+ const db=new DatabaseSync(':memory:');
+ const dir=new URL('../../drizzle/',import.meta.url);
+ for(const f of readdirSync(dir).filter(x=>x.endsWith('.sql')).sort())db.exec(readFileSync(new URL(f,dir),'utf8'));
+ const wrap={prepare(sql){const q=db.prepare(sql);return {bind(...a){return {first:async()=>q.get(...a),run:async()=>q.run(...a)}}}}};
+ const worker='1'.repeat(64),token='2'.repeat(64);
+ const digest=x=>createHash('sha256').update(x).digest('hex');
+ const policy={before:['warm-worker'],alongside:['mark-request'],after:['arm-idle'],defaults:{before:'warm-worker',alongside:'mark-request',after:'arm-idle'},offline_wait_seconds:180};
+ const e={WALTER_DAILY:'1',WALTER_AGENT_SCOPE:'1',WALTER_VOICE_WORKFLOWS:'1',WALTER_OWNER_EMAIL:'owner@example.test',WALTER_LIVE_HASH:digest(worker),WALTER_COMMAND_HASH:digest(token),WALTER_COMMAND_POLICY:JSON.stringify(policy),PILOT_SEAL:'b'.repeat(64),WALTER_QUEUE:wrap};
+ const owner=new Request('https://relay.example.test/mcp',{headers:{'oai-authenticated-user-id':'fixture-owner','oai-authenticated-user-email':'owner@example.test'}});
+ const override={chat:'Synthetic Chat',note_count:1,allow_read_receipt:true};
+ const note=(extra={},env=e,req=owner)=>liveCall(req,env,'request_walter_voice_batch',{...override,...extra});
+ const live=(action,v={})=>liveRoute(new Request('https://relay.example.test/relay/live/'+action,{method:'POST',headers:{'X-Walter-Live':worker},body:JSON.stringify(v)}),e);
+ const ctrl=(action,v={},key=token,env=e)=>commandRoute(new Request('https://relay.example.test/relay/commands/'+action,{method:'POST',headers:{'X-Walter-Command':key},body:JSON.stringify(v)}),env);
+ const complete=(job,state='succeeded')=>ctrl('complete',{job_id:job.job_id,phase:job.phase,claim:job.claim,state});
+ const get=id=>liveCall(owner,e,'get_walter_live_note',{job_id:id});
+ const rows=()=>db.prepare('SELECT job_id,phase,command_id,state,parent_stage FROM walter_command_runs ORDER BY phase').all();
+ return {db,e,policy,owner,note,live,ctrl,complete,get,rows,worker,token};
+}
+test('offline transcript accepted only with a live controller, one before hook; exactly-once phases and no content exposure',async()=>{
+ const f=fixture();
+ assert.equal((await f.note()).structuredContent.state,'worker_offline');
+ assert.deepEqual(f.rows(),[]);
+ assert.equal((await f.ctrl('presence',{},f.worker)).status,403);
+ assert.equal((await f.ctrl('presence')).status,200);
+ assert.equal((await f.ctrl('status')).status,200);
+ const offline=await (await f.ctrl('status')).json();
+ assert.equal(offline.worker_state,'offline');assert.equal(offline.active_transcriptions,0);
+ assert.equal((await f.note({command_hooks:{before:'rm -rf /'},allow_commands:true})).isError,true);
+ assert.equal((await f.note({command_hooks:{before:'warm-worker'}})).isError,true);
+ assert.equal((await f.note({command_hooks:{after:'warm-worker'},allow_commands:true})).isError,true);
+ assert.equal((await f.note({},f.e,new Request(f.owner.url))).isError,true);
+ const started=(await f.note()).structuredContent;
+ assert.equal(started.state,'queued');
+ assert.equal(started.command_hooks.before.state,'queued');
+ assert.equal((await f.note()).structuredContent.job_id,started.job_id);
+ assert.equal(f.rows().length,3);
+ assert.equal((await f.note({command_hooks:{alongside:null},allow_commands:true})).structuredContent.state,'busy');
+ assert.ok((await (await f.live('claim')).json()).idle);
+ const pre=await (await f.ctrl('claim')).json();
+ assert.equal(pre.phase,'before');assert.equal(pre.command_id,'warm-worker');assert.equal(pre.worker_state,'offline');
+ assert.doesNotMatch(JSON.stringify(pre),/Synthetic|owner|transcript|argv/);
+ assert.ok((await (await f.ctrl('claim')).json()).idle);
+ await f.live('presence',{state:'online'});
+ assert.ok((await (await f.live('claim')).json()).idle);
+ assert.equal((await f.complete(pre)).status,200);
+ assert.equal((await f.complete(pre)).status,409);
+ const worker=await (await f.live('claim')).json();
+ assert.equal(worker.job_id,started.job_id);
+ const alongside=await (await f.ctrl('claim')).json();
+ assert.equal(alongside.phase,'alongside');
+ assert.equal((await f.complete(alongside)).status,200);
+ assert.ok((await (await f.ctrl('claim')).json()).idle);
+ const response={...worker,chat:'Synthetic Chat',verified:true,selection:'latest_voice_batch',notes:[{position:1,message_id:'walter-msg:'+'a'.repeat(64),state:'transcribed',transcript:'Synthetic note'}],context:[]};
+ assert.equal((await f.live('complete',response)).status,200);
+ const done=(await f.get(started.job_id)).structuredContent;
+ assert.equal(done.state,'ready');assert.equal(done.notes[0].transcript,'Synthetic note');
+ assert.equal(done.command_hooks.after.state,'queued');
+ const post=await (await f.ctrl('claim')).json();
+ assert.equal(post.phase,'after');assert.equal(post.command_id,'arm-idle');
+ assert.equal((await f.complete(post)).status,200);
+ const status=await liveCall(f.owner,f.e,'get_walter_command_status',{job_id:started.job_id});
+ assert.equal(status.structuredContent.command_hooks.after.state,'succeeded');
+ assert.equal((await f.get(started.job_id)).structuredContent.state,'delivered');
+ assert.equal((await (await f.ctrl('claim')).json()).idle,true);
+ assert.doesNotMatch(JSON.stringify(f.rows()),/Synthetic|owner|transcript/);
+});
+test('before failure and timeout do not open a chat; terminal cleanup follows, no retries',async()=>{
+ const f=fixture();
+ await f.ctrl('presence');
+ const job=(await f.note()).structuredContent;
+ const pre=await (await f.ctrl('claim')).json();
+ assert.equal((await f.complete(pre,'failed')).status,200);
+ const err=(await f.get(job.job_id)).structuredContent;
+ assert.equal(err.state,'failed');assert.equal(err.failed_step,'command_before_failed');assert.equal(err.read_receipt_possible,false);
+ await f.live('presence',{state:'online'});
+ assert.ok((await (await f.live('claim')).json()).idle);
+ const post=await (await f.ctrl('claim')).json();assert.equal(post.phase,'after');
+ await f.complete(post);
+ const next=(await f.note()).structuredContent;
+ const repeat=await (await f.ctrl('claim')).json();assert.equal(repeat.phase,'before');
+ f.db.prepare("UPDATE walter_command_runs SET lease_until=0 WHERE job_id=? AND phase='before'").run(next.job_id);
+ const terminal=await (await f.ctrl('claim')).json();assert.equal(terminal.phase,'after');
+ assert.equal((await f.complete(repeat)).status,409);
+ assert.equal((await f.get(next.job_id)).structuredContent.failed_step,'command_before_failed');
+});
+test('disabled/invalid feature fails closed; text/status do not run commands and optional hooks can be suppressed',async()=>{
+ const f=fixture(),disabled={...f.e};delete disabled.WALTER_COMMAND_POLICY;delete disabled.WALTER_COMMAND_HASH;
+ await f.live('presence',{state:'online'});
+ assert.ok(!toolsFor(disabled).some(x=>x.name==='get_walter_command_status'));
+ assert.equal(toolsFor(disabled).find(x=>x.name==='request_walter_voice_batch').inputSchema.properties.command_hooks,undefined);
+ assert.equal((await f.note({command_hooks:{before:'warm-worker'},allow_commands:true},disabled)).isError,true);
+ assert.equal((await f.ctrl('presence',{},f.token,disabled)).status,403);
+ assert.equal((await f.note({}, {...f.e,WALTER_COMMAND_POLICY:'invalid'})).isError,true);
+ await f.ctrl('presence');
+ await liveCall(f.owner,f.e,'get_walter_connection',{});
+ assert.deepEqual(f.rows(),[]);
+ assert.equal((await liveCall(f.owner,{...f.e,WALTER_TEXT_IMPORT:'1'},'request_walter_text_messages',{chat:'Synthetic Chat',allow_read_receipt:true,command_hooks:{before:'warm-worker'},allow_commands:true})).isError,true);
+ const job=(await f.note({command_hooks:{before:null,alongside:null,after:null},allow_commands:true})).structuredContent;
+ assert.equal(job.state,'queued');
+ assert.deepEqual(f.rows(),[]);
+ const worker=await (await f.live('claim')).json();assert.equal(worker.job_id,job.job_id);
+});
+test('controller routes are private and phase queue advances without a worker while offline',async()=>{
+ const f=fixture();
+ const req=new Request('https://relay.example.test/relay/commands/presence',{method:'POST',headers:{'X-Walter-Command':f.token},body:'{}'});
+ assert.equal((await handler.fetch(req,f.e)).status,200);
+ const job=(await f.note()).structuredContent;
+ f.db.prepare('UPDATE walter_live_note_jobs SET claim_deadline=0 WHERE id=?').run(job.job_id);
+ const after=await (await f.ctrl('claim')).json();
+ assert.equal(after.phase,'after');
+ assert.equal((await f.get(job.job_id)).structuredContent.read_receipt_possible,false);
+ assert.equal((await f.ctrl('complete',{...after,state:'succeeded',payload:'do not accept'})).status,400);
+});
+
+
+test('late alongside action still runs before cleanup; terminal results are not active work',async()=>{
+ const f=fixture();await f.ctrl('presence');await f.live('presence',{state:'online'});
+ const job=(await f.note()).structuredContent;
+ let status=await (await f.ctrl('status')).json();assert.equal(status.active_transcriptions,1);
+ const pre=await (await f.ctrl('claim')).json();await f.complete(pre);
+ const worker=await (await f.live('claim')).json();
+ assert.equal((await f.live('complete',{...worker,chat:'Synthetic Chat',verified:true,selection:'latest_voice_batch',notes:[{position:1,message_id:'walter-msg:'+'a'.repeat(64),state:'transcribed',transcript:'Synthetic note'}],context:[]})).status,200);
+ status=await (await f.ctrl('status')).json();assert.equal(status.active_transcriptions,0);
+ const alongside=await (await f.ctrl('claim')).json();assert.equal(alongside.phase,'alongside');await f.complete(alongside);
+ const after=await (await f.ctrl('claim')).json();assert.equal(after.phase,'after');await f.complete(after);
+ assert.equal((await (await f.ctrl('status')).json()).active_commands,0);
+ if(f.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='walter_media_jobs'").get()){
+  const t=Math.floor(Date.now()/1000),add=f.db.prepare("INSERT INTO walter_media_jobs(id,owner,generation,chat_hash,kind,state,created,expires) VALUES (?,?,?,?,'video',?,?,?)");
+  add.run('fixture-ready','fixture',f.e.WALTER_LIVE_HASH,'fixture','ready',t,t+300);
+  add.run('fixture-running','fixture',f.e.WALTER_LIVE_HASH,'fixture','running',t,t+300);
+  assert.equal((await (await f.ctrl('status')).json()).active_media,1);
+ }
+});
+test('revoked or rotated controller does not run a waiting before action',async()=>{
+ const f=fixture();await f.ctrl('presence');
+ const job=(await f.note()).structuredContent;
+ const revoked={...f.e};delete revoked.WALTER_COMMAND_POLICY;delete revoked.WALTER_COMMAND_HASH;
+ assert.equal((await f.ctrl('claim',{},f.token,revoked)).status,403);
+ const next=await liveCall(f.owner,revoked,'get_walter_live_note',{job_id:job.job_id});
+ assert.equal(next.structuredContent.state,'failed');assert.equal(next.structuredContent.read_receipt_possible,false);
+ assert.equal(f.rows().find(x=>x.phase==='before').state,'skipped');
+ // Preserve the existing verified-owner check rather than a new strict ID-only rule.
+ assert.equal((await f.note({}, {...f.e,WALTER_OWNER_ID:'different-owner'},new Request(f.owner.url,{headers:{'oai-authenticated-user-id':'unverified','oai-authenticated-user-email':'unverified@example.test'}}))).isError,true);
+ assert.equal((await f.note({}, {...f.e,WALTER_OWNER_ID:'different-owner'})).structuredContent.state,'queued');
+});

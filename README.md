@@ -107,3 +107,7 @@ The [dashboard guide](docs/dashboard.md) covers device linking, connector access
 ## Open WebUI
 
 Use the [Open WebUI setup guide](docs/open-webui.md) for private read-only access and, optionally, a separate connector that prepares drafts for owner approval.
+
+### Optional transcript lifecycle integration
+
+For an owner-configured private relay, [named command hooks](docs/command-hooks.md) can prepare an offline worker, run a companion action, or notify a local inactivity guard when the transcript completes. Disabled by default; the separate always-online controller only executes fixed locally configured command IDs.

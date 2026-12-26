@@ -1,3 +1,4 @@
+import {chooseHooks,commandPolicy,hookSchema,commandStatusTool,controllerOnline,maintainCommands,hookOutcomes,hookStatus} from './commands.js';
 const hexre=/^[a-f0-9]{64}$/;
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const messageId=/^walter-msg:[a-f0-9]{64}$/;
@@ -63,7 +64,8 @@ const textTool={name:'request_walter_text_messages',title:'Import recent text me
 const isLegacyVoiceTool=name=>name==='request_walter_voice_note'||name==='request_walter_voice_pair';
 export const acceptsLegacyVoiceAlias=(e,name)=>extended(e)&&isLegacyVoiceTool(name);
 export function toolsFor(e){
- const available=[...liveTools.filter(t=>!extended(e)||!isLegacyVoiceTool(t.name)),...(extended(e)?extendedTools:[]),...(textEnabled(e)?[textTool]:[])];
+ const available=[...liveTools.filter(t=>!extended(e)||!isLegacyVoiceTool(t.name)),...(extended(e)?extendedTools:[]),...(textEnabled(e)?[textTool]:[])].map(t=>hookSchema(e,t));
+ if(commandPolicy(e))available.push(commandStatusTool);
  if(!scoped(e))return available;
  return available.map(t=>t.name.startsWith('request_walter_')?{
   ...t,description:t.description.replace(' in the configured chat',' in the explicitly named WhatsApp chat')+' Specify its exact name. The local agent key must allow this operation in the chat. If unsure, ask the owner rather than guessing.',
@@ -86,9 +88,10 @@ async function seal(e,record,aad,op){
 }
 async function prune(d,e){
  const t=now(), generation=workerGeneration(e);
+ await maintainCommands(e,t);
  if(generation){
    // A job expires without being opened if it was not claimed while fresh.
-   await d.prepare("UPDATE walter_live_note_jobs SET stage='failed' WHERE stage='queued' AND worker_generation=? AND created<=?").bind(generation,t-CLAIM_TTL).run();
+   await d.prepare("UPDATE walter_live_note_jobs SET stage='failed' WHERE stage='queued' AND worker_generation=? AND coalesce(claim_deadline,created+45)<=?").bind(generation,t).run();
  }
  await d.prepare("DELETE FROM walter_live_note_jobs WHERE expires<=?").bind(t).run();
 }
@@ -118,8 +121,9 @@ export async function liveCall(req,e,name,args) {
  if(receiptId){
    await d.prepare("INSERT INTO walter_transcription_audit(at_utc_s,job_id,phase) VALUES (?,?,'received')").bind(now(),receiptId).run();
  }
- if(name==='get_walter_connection')return contents({state:isDaily(e)?await presence(d,e):'pilot_only',read_receipt_possible:false});
+ if(name==='get_walter_connection'){const p=commandPolicy(e);return contents({state:isDaily(e)?await presence(d,e):'pilot_only',read_receipt_possible:false,...(p?{before_hook_available:!!p.defaults.before&&await controllerOnline(e)}:{})});}
  await prune(d,e);
+ if(name==='get_walter_command_status'&&commandPolicy(e))return hookStatus(e,owner,args?.job_id);
  const lookup=name==='request_walter_reply_target', batch=name==='request_walter_voice_batch', texts=name==='request_walter_text_messages';
  if(name==='request_walter_voice_note'||name==='request_walter_voice_pair'||(extended(e)&&(lookup||batch))||(textEnabled(e)&&texts)){
    const messageCount=args?.message_count===undefined?20:args.message_count;
@@ -138,16 +142,25 @@ export async function liveCall(req,e,name,args) {
    if(pair&&after!==undefined&&(typeof after!=='string'||!messageId.test(after)))return {isError:true,...contents({error:'Use a verified message ID or omit it for the latest two.'})};
    const anchor=texts?'latest-text:'+messageCount:lookup?latestTarget:batch?'latest-batch:'+args.note_count:pair?(after??latestPair):null;
    const t=now(),id=receiptId??crypto.randomUUID(),generation=workerGeneration(e);
-   if(generation){
-     const state=await presence(d,e,t);
-     if(state!=='online')return {isError:true,...contents({state:state==='link_required'?'link_required':'worker_offline',error:state==='link_required'?'Link Walter in its private dashboard first.':'The local Walter worker is offline. Nothing was queued.',read_receipt_possible:false})};
+   const hooks=chooseHooks(e,args,transcription);
+   if(hooks.error)return {isError:true,...contents({state:'command_configuration',error:hooks.error,read_receipt_possible:false})};
+   const active=()=>d.prepare("SELECT id,owner,anchor,worker_generation,sealed_chat,command_plan FROM walter_live_note_jobs WHERE owner=? AND stage IN ('queued','running','ready') AND expires>? ORDER BY created DESC LIMIT 1").bind(owner,t).first();
+   const same=async existing=>existing.anchor===anchor&&existing.worker_generation===generation&&!!existing.sealed_chat===scoped(e)&&await jobChat(e,existing)===display&&(existing.command_plan??null)===hooks.plan;
+   let existing=await active(),made=null;
+   if(!existing){
+     if(generation){
+       const state=await presence(d,e,t);
+       const controller=hooks.plan?await controllerOnline(e,t):false;
+       if(state==='link_required'||(state!=='online'&&!(hooks.before&&controller)))return {isError:true,...contents({state:state==='link_required'?'link_required':'worker_offline',error:state==='link_required'?'Link Walter in its private dashboard first.':'The local Walter worker is offline. Nothing was queued.',read_receipt_possible:false})};
+       if(hooks.plan&&!controller)return {isError:true,...contents({state:'command_controller_offline',error:'The command controller is offline. Nothing was queued.',read_receipt_possible:false})};
+     }
+     const chatBox=scoped(e)?await seal(e,{chat:display},chatAad(id,owner),'seal'):null;
+     made=await d.prepare("INSERT OR IGNORE INTO walter_live_note_jobs(id,owner,created,expires,stage,anchor,worker_generation,sealed_chat,command_plan,claim_deadline) VALUES (?,?,?,?,'queued',?,?,?,?,?) RETURNING id").bind(id,owner,t,t+420+hooks.wait,anchor,generation,chatBox,hooks.plan,generation&&hooks.before?t+CLAIM_TTL+hooks.wait:null).first();
+     if(!made)existing=await active();
    }
-   const chatBox=scoped(e)?await seal(e,{chat:display},chatAad(id,owner),'seal'):null;
-   const made=await d.prepare("INSERT OR IGNORE INTO walter_live_note_jobs(id,owner,created,expires,stage,anchor,worker_generation,sealed_chat) VALUES (?,?,?,?,'queued',?,?,?) RETURNING id").bind(id,owner,t,t+420,anchor,generation,chatBox).first();
-   const existing=made?null:await d.prepare("SELECT id,owner,anchor,worker_generation,sealed_chat FROM walter_live_note_jobs WHERE owner=? AND stage IN ('queued','running','ready') AND expires>? ORDER BY created DESC LIMIT 1").bind(owner,t).first();
-   if(existing&&(existing.anchor!==anchor||existing.worker_generation!==generation||!!existing.sealed_chat!==scoped(e)||await jobChat(e,existing)!==display))return {isError:true,...contents({state:'busy',error:'A different live request is already in progress. Do not start a replacement.'})};
+   if(existing&&!await same(existing))return {isError:true,...contents({state:'busy',error:'A different live request is already in progress. Do not start a replacement.'})};
    const job=made?.id||existing?.id;
-   return job?contents({state:await status(d,owner,job),chat:display,job_id:job,...(texts?{message_count:messageCount}:{note_count:batch?args.note_count:pair?2:1}),poll_after_seconds:6}):{isError:true,...contents({error:'Could not queue the note.'})};
+   return job?contents({state:await status(d,owner,job),chat:display,job_id:job,...(texts?{message_count:messageCount}:{note_count:batch?args.note_count:pair?2:1}),...await hookOutcomes(e,job),poll_after_seconds:6}):{isError:true,...contents({error:'Could not queue the note.'})};
  }
  const id=args?.job_id;
  if(name!=='get_walter_live_note'||typeof id!=='string'||!uuid.test(id))return {isError:true,...contents({error:'A valid Walter job ID is required.'})};
@@ -158,16 +171,16 @@ export async function liveCall(req,e,name,args) {
  for(let i=0;i<6&&['queued','running'].includes(state);i++){await wait(1250);state=await status(d,owner,id)}
  if(state==='ready'||state==='failed'){
    const before=await d.prepare("SELECT sealed,stage FROM walter_live_note_jobs WHERE id=? AND owner=? AND stage IN ('ready','failed') AND expires>?").bind(id,owner,now()).first();
-   if(before?.stage==='failed'&&!before.sealed)return contents({state:'failed',job_id:id,chat:display,failed_step:'worker_claim_timeout',read_receipt_possible:false});
-   if(!before?.sealed)return contents({state:'delivered',job_id:id});
+   if(before?.stage==='failed'&&!before.sealed){const hooks=await hookOutcomes(e,id);return contents({state:'failed',job_id:id,chat:display,failed_step:['failed','skipped'].includes(hooks.command_hooks?.before?.state)?'command_before_failed':'worker_claim_timeout',read_receipt_possible:false,...hooks});}
+   if(!before?.sealed)return contents({state:'delivered',job_id:id,...await hookOutcomes(e,id)});
    const out=await seal(e,before.sealed,id+':'+owner,'open');
    const row=await d.prepare("UPDATE walter_live_note_jobs SET stage='delivered',sealed=NULL,claim=NULL WHERE id=? AND owner=? AND stage=? AND sealed=? AND expires>? RETURNING id").bind(id,owner,before.stage,before.sealed,now()).first();
    if(!row)return contents({state:'delivered',job_id:id});
    const diagnostic=args?.debug===true;
    const {failure_reason,...answer}=out;
-   return contents({state:before.stage,job_id:id,...answer,...(diagnostic?{debug:{job_id:id,stage:before.stage,...(failure_reason?{failure_reason}:{})}}:{})});
+   return contents({state:before.stage,job_id:id,...answer,...await hookOutcomes(e,id),...(diagnostic?{debug:{job_id:id,stage:before.stage,...(failure_reason?{failure_reason}:{})}}:{})});
  }
- return contents({state,job_id:id,poll_after_seconds:['queued','running'].includes(state)?6:null});
+ return contents({state,job_id:id,...await hookOutcomes(e,id),poll_after_seconds:['queued','running'].includes(state)?6:null});
 }
 async function workerAuth(req,e){
  const key=req.headers.get('X-Walter-Live')||'';
@@ -210,7 +223,7 @@ export async function liveRoute(req,e){
  if(path==='/relay/live/claim'){
    if(generation&&(!ownerEmail(e)||await presence(d,e,t)!=='online'))return json({idle:true});
    const claim=crypto.randomUUID();
-   const row=await d.prepare("UPDATE walter_live_note_jobs SET stage='running',claim=? WHERE id=(SELECT id FROM walter_live_note_jobs WHERE stage='queued' AND expires>? AND worker_generation IS ? AND (worker_generation IS NULL OR created>?) AND (sealed_chat IS NOT NULL)=? ORDER BY created LIMIT 1) AND stage='queued' RETURNING id,anchor,owner,sealed_chat").bind(claim,t,generation,t-CLAIM_TTL,scoped(e)?1:0).first();
+   const row=await d.prepare("UPDATE walter_live_note_jobs SET stage='running',claim=? WHERE id=(SELECT id FROM walter_live_note_jobs WHERE stage='queued' AND expires>? AND worker_generation IS ? AND (worker_generation IS NULL OR coalesce(claim_deadline,created+45)>?) AND (sealed_chat IS NOT NULL)=? AND NOT EXISTS (SELECT 1 FROM walter_command_runs r WHERE r.job_id=walter_live_note_jobs.id AND r.phase='before' AND r.state<>'succeeded') ORDER BY created LIMIT 1) AND stage='queued' RETURNING id,anchor,owner,sealed_chat").bind(claim,t,generation,t,scoped(e)?1:0).first();
    return json(row?{job_id:row.id,claim,target:scoped(e)?scopedTarget:target,...(scoped(e)?{chat:await jobChat(e,row)}:{}),...(textCount(row.anchor)?{selection:'latest_text_messages',message_count:textCount(row.anchor)}:row.anchor===latestTarget?{selection:'latest_voice_target'}:batchCount(row.anchor)?{selection:'latest_voice_batch',note_count:batchCount(row.anchor)}:row.anchor===latestPair?{selection:'latest_two'}:row.anchor?{after_message_id:row.anchor}:{})}:{idle:true});
  }
  if(path!=='/relay/live/complete')return json({error:'Not found'},404);

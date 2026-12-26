@@ -1,12 +1,14 @@
 import {confirmationProbeTools,confirmationProbeCall,confirmationProbeReview,readConfirmationProbeResource,confirmationProbeResources} from './confirm-probe.js';
 import {writeTools,writeCall,writeRoute,writeReview} from './write.js';
 import {toolsFor,liveCall,liveRoute,acceptsLegacyVoiceAlias} from './live.js';
+import {commandRoute} from './commands.js';
 export default {async fetch(request,env) {
   const path=new URL(request.url).pathname;
   const probe=env.WALTER_CONFIRM_PROBE==='1'?confirmationProbeTools:[];
   if(probe.length&&path.startsWith('/review-test/'))return confirmationProbeReview(request,env);
   if(path.startsWith('/review-message/')) return writeReview(request,env);
   if(path.startsWith('/relay/write/')) return writeRoute(request,env);
+  if(path.startsWith('/relay/commands/')) return commandRoute(request,env);
   if(path.startsWith('/relay/live/')) return liveRoute(request,env);
   if(path==='/') return new Response('WhatsApp Walter. Private on-demand voice-note relay.',{headers:{'content-type':'text/plain; charset=utf-8','cache-control':'no-store'}});
   if(path!=='/mcp') return new Response('Not found',{status:404});

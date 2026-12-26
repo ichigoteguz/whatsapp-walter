@@ -21,3 +21,7 @@ Edit the draft in ChatGPT before requesting approval. Preview it as literal plai
 Follow the owner-only review link or use Walter's local Outbox. An immediate Send or Reply tool may be available only when the connector and global settings both permit it; use it only for an explicit request to send the exact text. Never use it to work around approval. **Approve each** still wins over a connector checkbox. Approval is not delivery: check the existing draft ID and don't automatically retry an uncertain send.
 
 Walter only opens chats on request. An open chat may be marked read. Transcription is opt-in and is not required to find a message to quote. Debug output isn't needed for normal use. Report what Walter actually found or could not verify, without exposing internal diagnostics unless requested.
+
+## Optional transcript lifecycle hooks
+
+Advanced private relay installations can enable [named command hooks](command-hooks.md) for explicitly requested transcripts, including actions that prepare an offline worker and owner-defined completion hooks. Existing retrieval behavior is unchanged when disabled. The owner chooses fixed commands and phases, not an AI-supplied shell command. Poll the original transcript request until completion.
