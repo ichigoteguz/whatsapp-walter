@@ -75,3 +75,7 @@ The hosted relay retains a separate, private D1 table, `walter_transcription_aud
 - The newest 10,000 events are retained at most. Rows older than 30 days are pruned whenever a new audit event is written. An idle installation does not run background cleanup. Do not treat a missing row as proof of rejection: upstream blocks never reach Walter, older history may have expired, and requests before deployment were not recorded.
 
 For an incident, search the exact UTC window from the user request to the error. Use the matching correlation ID to follow later phases and share only needed timestamps and labels. Do not rerun a blocked request to obtain evidence.
+
+## Optional named lifecycle commands
+
+See [Named command hooks](../docs/command-hooks.md) for an opt-in always-online controller, before/alongside/after sequencing, and an anonymized wake-on-request example. Nothing executes unless configured by the owner. Commands cannot be supplied as shell text by an AI client.
